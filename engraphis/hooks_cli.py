@@ -188,7 +188,11 @@ def _cmd_briefing(args: argparse.Namespace) -> int:
     raw_stdin = ""
     if args.hook_mode and not sys.stdin.isatty():
         raw_stdin = _read_bounded_stdin()
-    _, payload_meta = extract_text_from_hook_payload(raw_stdin) if raw_stdin else ("", {})
+    # Only workspace/repo hints are needed here. The transcript body is never used,
+    # so skip reading and JSONL-parsing it on every SessionStart.
+    _, payload_meta = extract_text_from_hook_payload(
+        raw_stdin, read_transcript=False
+    ) if raw_stdin else ("", {})
     cwd_hint = str(payload_meta.get("cwd") or "") or None
     repo = args.repo or _infer_repo_name(cwd_hint)
 
@@ -206,7 +210,12 @@ def _cmd_briefing(args: argparse.Namespace) -> int:
         args.db,
         hook_mode=args.hook_mode,
         needs_embeddings=bool((args.query or "").strip()),
-        read_only=True,
+        # A SessionStart briefing runs while the MCP server or dashboard routinely
+        # holds an active WAL. Store(read_only=True) requires a checkpointed file
+        # (mode=ro&immutable=1) and raises otherwise, which `--hook-mode` would
+        # swallow into an empty briefing. _is_missing_local_db() above already
+        # guarantees this path never creates a new database on disk.
+        read_only=False,
     )
     try:
         workspace = _resolve_workspace_name(service, args.workspace, repo=repo, for_write=False)

@@ -68,14 +68,22 @@ def candidate_content_hash(text: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
-def extract_durable_candidates(text: str, *, max_candidates: int = 5) -> list[str]:
+def extract_durable_candidates(
+    text: str, *, max_candidates: int = 5, scan_pool: Optional[int] = None
+) -> list[str]:
     """Extract bounded, high-signal durable engineering statements from raw prose.
 
     Deterministic and offline (no LLM calls). Splits on newlines/bullets while skipping
     fenced code blocks, short chatter, and intra-batch duplicates.
+
+    ``scan_pool`` widens the extraction window before the ``max_candidates`` cap is
+    applied. Callers that deduplicate or filter against existing state must pass a
+    larger pool, otherwise repeated tail lines fill the window and starve genuinely
+    new candidates out of the batch entirely.
     """
     if not text or max_candidates < 1:
         return []
+    limit = max_candidates if scan_pool is None else max(max_candidates, scan_pool)
     candidates: list[str] = []
     seen_hashes: set[str] = set()
     in_fence = False
@@ -102,7 +110,7 @@ def extract_durable_candidates(text: str, *, max_candidates: int = 5) -> list[st
             continue
         seen_hashes.add(digest)
         candidates.append(cleaned)
-        if len(candidates) >= max_candidates:
+        if len(candidates) >= limit:
             break
     return candidates
 
@@ -173,12 +181,18 @@ def _read_jsonl_assistant_tail(path: Path, *, max_messages: int = 6, max_bytes: 
     return "\n".join(messages[-max_messages:])
 
 
-def extract_text_from_hook_payload(raw_stdin: str) -> tuple[str, dict[str, Any]]:
+def extract_text_from_hook_payload(
+    raw_stdin: str, *, read_transcript: bool = True
+) -> tuple[str, dict[str, Any]]:
     """Parse Claude Code / Cursor Stop-hook JSON stdin or fall back to plain text.
 
     Returns ``(extracted_text, meta)``. If ``stop_hook_active`` is True in a JSON hook
     payload, returns empty text with ``meta["skipped_stop_loop"] = True`` to prevent
     recursive hook loops.
+
+    ``read_transcript=False`` skips reading ``transcript_path`` for callers that only
+    need the cwd/repo hints, so SessionStart does not parse up to 64 KiB of JSONL
+    only to discard the text.
     """
     raw = str(raw_stdin or "").strip()
     if not raw:
@@ -209,7 +223,12 @@ def extract_text_from_hook_payload(raw_stdin: str) -> tuple[str, dict[str, Any]]
                 if isinstance(val, str) and val.strip():
                     chunks.append(val.strip())
             tpath = payload.get("transcript_path")
-            if not chunks and isinstance(tpath, str) and tpath.strip():
+            if (
+                read_transcript
+                and not chunks
+                and isinstance(tpath, str)
+                and tpath.strip()
+            ):
                 tail = _read_jsonl_assistant_tail(Path(tpath).expanduser())
                 if tail:
                     chunks.append(tail)
@@ -357,8 +376,18 @@ def build_session_briefing(
     }
 
 
-def _existing_workspace_content_hashes(service: Any, workspace: str) -> set[str]:
-    """Collect normalized content hashes across active, pending, and quarantined rows."""
+def _existing_workspace_content_hashes(
+    service: Any, workspace: str, repo: Optional[str] = None
+) -> set[str]:
+    """Collect normalized content hashes from rows this capture could collide with.
+
+    Deduplication must respect the scope a memory is stored in. A fact captured in
+    ``repo="billing"`` is not recallable from ``repo="checkout"``, so suppressing the
+    same invariant there would silently lose it. Restrict the scan to rows the new
+    capture can actually shadow: the same repo, or workspace-wide rows that are
+    visible from every repo. Workspace-wide captures (``repo`` is ``None``) compare
+    against workspace-wide rows only.
+    """
     hashes: set[str] = set()
     ws_id = service._lookup_workspace(workspace)
     if not ws_id:
@@ -366,12 +395,26 @@ def _existing_workspace_content_hashes(service: Any, workspace: str) -> set[str]
     conn = getattr(getattr(service, "store", None), "conn", None)
     if conn is None:
         return hashes
-    cur = conn.execute(
-        "SELECT content FROM memories WHERE workspace_id = ? "
-        "AND valid_to IS NULL AND expired_at IS NULL "
-        "ORDER BY rowid DESC LIMIT ?",
-        (ws_id, _MAX_WORKSPACE_HASH_SCAN),
-    )
+    if repo:
+        repo_id = service._lookup_repo(ws_id, repo)
+        if not repo_id:
+            # No repo row yet, so nothing captured under this repo can already exist.
+            return hashes
+        cur = conn.execute(
+            "SELECT content FROM memories WHERE workspace_id = ? "
+            "AND valid_to IS NULL AND expired_at IS NULL "
+            "AND (scope = 'workspace' OR (scope = 'repo' AND repo_id = ?)) "
+            "ORDER BY rowid DESC LIMIT ?",
+            (ws_id, repo_id, _MAX_WORKSPACE_HASH_SCAN),
+        )
+    else:
+        cur = conn.execute(
+            "SELECT content FROM memories WHERE workspace_id = ? "
+            "AND valid_to IS NULL AND expired_at IS NULL "
+            "AND scope = 'workspace' "
+            "ORDER BY rowid DESC LIMIT ?",
+            (ws_id, _MAX_WORKSPACE_HASH_SCAN),
+        )
     try:
         for row in cur:
             content = row[0] if isinstance(row, tuple) else row["content"]
@@ -398,7 +441,11 @@ def stage_passive_capture(
     if secret_mode not in {"reject", "redact"}:
         raise ValueError(f"unsupported secret_mode: {secret_mode!r}")
 
-    candidates = extract_durable_candidates(text, max_candidates=max_candidates)
+    candidates = extract_durable_candidates(
+        text,
+        max_candidates=max_candidates,
+        scan_pool=max(max_candidates * 4, 25),
+    )
     if not candidates:
         return {
             "workspace": workspace,
@@ -415,7 +462,7 @@ def stage_passive_capture(
             "review_state": "pending",
             "dry_run": dry_run,
         }
-    existing_hashes = _existing_workspace_content_hashes(service, workspace)
+    existing_hashes = _existing_workspace_content_hashes(service, workspace, repo)
 
     stored_ids: list[str] = []
     review_states: list[str] = []
@@ -426,6 +473,10 @@ def stage_passive_capture(
     skipped_errors = 0
 
     for clean_text in candidates:
+        # The scan pool is deliberately wider than the write budget so duplicates and
+        # secrets cannot starve new candidates; stop once the budget is spent.
+        if len(stored_ids) + quarantined_count + len(would_store) >= max_candidates:
+            break
         try:
             reject_secrets([("content", clean_text)])
         except SecretDetectedError:

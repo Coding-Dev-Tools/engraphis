@@ -397,6 +397,60 @@ def test_briefing_respects_small_max_chars_and_query_repo_fallback(tmp_path):
         svc.close()
 
 
+def test_passive_capture_dedupes_per_repo_not_across_sibling_repos(tmp_path: Path) -> None:
+    """A fact in one repo must not suppress the same fact captured in a sibling repo.
+
+    ``repo="billing"`` memories are not recallable from ``repo="checkout"``, so
+    deduplicating across repos would silently drop a real capture.
+    """
+    svc = _make_service(tmp_path)
+    try:
+        prose = "- Architectural decision: ledgers must be append-only during rollbacks."
+        billing = stage_passive_capture(svc, prose, workspace="acme", repo="billing")
+        assert billing["stored_count"] == 1
+
+        # Same text in a sibling repo is new information for that repo.
+        checkout = stage_passive_capture(svc, prose, workspace="acme", repo="checkout")
+        assert checkout["stored_count"] == 1
+        assert checkout["skipped_duplicates"] == 0
+
+        # Re-capturing into the same repo still deduplicates.
+        again = stage_passive_capture(svc, prose, workspace="acme", repo="checkout")
+        assert again["stored_count"] == 0
+        assert again["skipped_duplicates"] == 1
+    finally:
+        svc.close()
+
+
+def test_briefing_succeeds_while_another_connection_holds_an_active_wal(
+    tmp_path, monkeypatch, capsys
+):
+    """A live MCP server or dashboard must not break SessionStart briefings.
+
+    Store(read_only=True) opens ``mode=ro&immutable=1`` and rejects a non-empty WAL,
+    which is the normal state while another process serves the same database.
+    """
+    from engraphis import hooks_cli
+    from engraphis.service import MemoryService
+
+    db_file = tmp_path / "wal_shared.db"
+    writer = MemoryService.create(str(db_file), embed_model=None)
+    try:
+        writer.remember(
+            "Architectural decision: run ruff before pushing.", workspace="acme", scope="workspace"
+        )
+        wal = db_file.with_name(db_file.name + "-wal")
+        assert wal.exists() and wal.stat().st_size > 0, "expected an active WAL"
+
+        rc = hooks_cli.main(
+            ["briefing", "--db", str(db_file), "--workspace", "acme", "--json"]
+        )
+        assert rc == 0
+        assert "run ruff" in capsys.readouterr().out
+    finally:
+        writer.close()
+
+
 def test_hooks_cli_queryless_briefing_skips_embed_model_and_handles_none_embed_dim(
     tmp_path, monkeypatch, capsys
 ):
@@ -437,7 +491,9 @@ def test_hooks_cli_queryless_briefing_skips_embed_model_and_handles_none_embed_d
     assert seen_calls[0]["embed_dim"] == 384
     assert seen_calls[0]["extractor"] == "none"
     assert seen_calls[0]["retention_supervisor"] == "none"
-    assert seen_calls[0]["read_only"] is True
+    # Store(read_only=True) needs a checkpointed database, but a SessionStart briefing
+    # runs while the MCP server or dashboard holds an active WAL and would crash.
+    assert seen_calls[0]["read_only"] is False
 
     # Capture with routine non-durable chatter short-circuits before opening MemoryService.
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"text": "Thanks, looks good!"})))
