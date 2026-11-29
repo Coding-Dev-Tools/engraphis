@@ -97,16 +97,31 @@ def _extract_next_release(mapping: dict[str, Any]) -> Optional[float]:
 
 
 def managed_session_scope() -> tuple[str, str, str]:
-    """Return a non-secret scope tuple ``(control_url, org_id, session_digest)``."""
+    """Return a non-secret, *stable* scope tuple ``(control_url, org_id, identity)``.
+
+    The scope keys the 429 circuit breaker and the LLM result cache, so it must not
+    change while the operator stays on the same Cloud account. ``saved_session_digest()``
+    hashes the raw session bytes, and every ``access_for_workspace()`` call rotates the
+    single-use refresh credential and rewrites that file. Keying on the digest therefore
+    reset the breaker on every managed request, thrashed the cache, and let an in-flight
+    response be re-keyed onto a different account. Use the immutable identity fields
+    instead. ``saved_session_digest()`` remains correct for detecting *revocation*, where
+    the caller genuinely wants to know the bytes changed.
+    """
     try:
         from engraphis import cloud_session
 
         control_url = str(cloud_session.credential_bound_control_url() or "").strip()
         saved = cloud_session.saved_entitlement()
-        org_id = str(saved.get("organization_id") or "").strip() if isinstance(saved, dict) else ""
+        if not isinstance(saved, dict):
+            saved = {}
+        org_id = str(saved.get("organization_id") or "").strip()
         org_id = org_id or os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
-        digest = cloud_session.saved_session_digest()
-        return (control_url, org_id, "" if digest is None else str(digest))
+        identity = "|".join(
+            str(saved.get(key) or "").strip()
+            for key in ("member_id", "device_id", "token_subject")
+        )
+        return (control_url, org_id, identity)
     except Exception:  # noqa: BLE001
         return ("", "", "")
 

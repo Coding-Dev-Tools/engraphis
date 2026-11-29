@@ -506,12 +506,26 @@ class LLMClient:
         hit, cached = llm_result_cache().get(key)
         return scope, key, hit, cached
 
+    def _cache_model_tag(self, effective_profile: Optional[str]) -> str:
+        """Return the cache-key model discriminator for the active provider.
+
+        ``effective_profile`` is only honored for ``provider == "managed"``; a BYOK
+        request ignores it and uses ``self.model``. Keying a BYOK entry on the profile
+        would collide every distinct model sharing e.g. ``profile="fast"``.
+        """
+        if self.provider == "managed":
+            return effective_profile or self.model
+        return self.model
+
     def _cache_store(self, op_kind: str, model_profile: str, payload: Any, scope: tuple[str, ...], key: tuple[str, str, str, str], value: Any) -> None:
         if self.provider == "managed":
             post_scope = self._cache_scope()
             llm_result_cache().update_scope(post_scope)
             if post_scope != scope:
-                key = LLMResultCache.make_key(op_kind, self.provider, model_profile, payload, scope=post_scope)
+                # The operator switched Cloud accounts while this request was in flight.
+                # Re-keying the response under post_scope would file one account's output
+                # under another account's cache entry, so drop it instead.
+                return
         llm_result_cache().put(key, value)
 
     def __enter__(self) -> "LLMClient":
@@ -573,7 +587,7 @@ class LLMClient:
         cache_ctx: Optional[tuple[Any, tuple[str, ...], tuple[str, str, str, str]]] = None
         if use_cache:
             payload = {"system": system, "messages": messages, "temperature": temperature, "max_tokens": max_tokens, "response_format": response_format}
-            scope, key, hit, cached = self._cache_lookup("chat", effective_profile or self.model, payload)
+            scope, key, hit, cached = self._cache_lookup("chat", self._cache_model_tag(effective_profile), payload)
             if hit and isinstance(cached, str):
                 return cached
             cache_ctx = (payload, scope, key)
@@ -598,7 +612,7 @@ class LLMClient:
             result = self._chat_openai_compat(messages, system, temperature, max_tokens, timeout, **compat_kwargs)
 
         if cache_ctx is not None and isinstance(result, str) and result.strip():
-            self._cache_store("chat", effective_profile or self.model, cache_ctx[0], cache_ctx[1], cache_ctx[2], result)
+            self._cache_store("chat", self._cache_model_tag(effective_profile), cache_ctx[0], cache_ctx[1], cache_ctx[2], result)
         return result
 
     def synthesize_thought(self, context: str, *, temperature: float = 0.3,
@@ -660,7 +674,7 @@ class LLMClient:
         cache_ctx: Optional[tuple[Any, tuple[str, ...], tuple[str, str, str, str]]] = None
         if use_cache:
             payload = {"prompt": prompt, "schema": schema}
-            scope, key, hit, cached = self._cache_lookup("extract_json", effective_profile or self.model, payload)
+            scope, key, hit, cached = self._cache_lookup("extract_json", self._cache_model_tag(effective_profile), payload)
             if hit:
                 return cached
             cache_ctx = (payload, scope, key)
@@ -699,7 +713,7 @@ class LLMClient:
                 raise
         parsed, valid_json = _parse_json_response_with_status(raw)
         if cache_ctx is not None and valid_json:
-            self._cache_store("extract_json", effective_profile or self.model, cache_ctx[0], cache_ctx[1], cache_ctx[2], parsed)
+            self._cache_store("extract_json", self._cache_model_tag(effective_profile), cache_ctx[0], cache_ctx[1], cache_ctx[2], parsed)
         return parsed
 
     def ping(self) -> dict[str, Any]:

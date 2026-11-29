@@ -316,7 +316,6 @@ def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
     _wire_managed_session(monkeypatch)
     from engraphis import cloud_session
 
-    monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: "digest-a")
     schema = {"type": "object", "properties": {"v": {"type": "string"}}}
     calls: list[str] = []
 
@@ -334,6 +333,16 @@ def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
         assert c_b.extract_json("same prompt", schema) == {"v": "B"}
     assert len(calls) == 2
 
+    # The managed cache scope must survive a credential rotation: keying it on the
+    # rewritten session bytes reset the breaker and thrashed the cache on every call.
+    monkeypatch.setattr(
+        cloud_session, "saved_entitlement",
+        lambda: {
+            "plan": "pro", "status": "active", "cloud_access_active": True,
+            "organization_id": "org_pro", "member_id": "mem_1", "token_subject": "member",
+        },
+    )
+    monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: "digest-a")
     with LLMClient(provider="managed", api_key="", profile="fast") as c_m:
         monkeypatch.setattr(c_m._http, "post", make_post("M1"))
         assert c_m.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M1"}'
@@ -342,10 +351,24 @@ def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
         with pytest.raises(ValueError, match="No LLM API key"):
             c_m_off.chat([{"role": "user", "content": "hi"}], use_cache=True)
     monkeypatch.setattr(cloud_session, "configured", lambda require_compute=False: True)
+
+    # A rotation that keeps the same account is a cache hit, not a cold miss.
     monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: "digest-b")
     with LLMClient(provider="managed", api_key="", profile="fast") as c_m2:
         monkeypatch.setattr(c_m2._http, "post", make_post("M2"))
-        assert c_m2.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M2"}'
+        assert c_m2.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M1"}'
+
+    # A genuinely different account must miss.
+    monkeypatch.setattr(
+        cloud_session, "saved_entitlement",
+        lambda: {
+            "plan": "pro", "status": "active", "cloud_access_active": True,
+            "organization_id": "org_other", "member_id": "mem_2", "token_subject": "member",
+        },
+    )
+    with LLMClient(provider="managed", api_key="", profile="fast") as c_m3:
+        monkeypatch.setattr(c_m3._http, "post", make_post("M3"))
+        assert c_m3.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M3"}'
 
 
 def test_allowance_tracker_session_scope_windows_and_py39_iso():
