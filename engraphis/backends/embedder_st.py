@@ -388,13 +388,21 @@ LAST_EMBEDDER_ERROR = ""
 def _select_api_provider(
     raw_model_name: str,
     explicit_provider: Optional[str],
+    *,
+    require_exact: bool = False,
 ) -> tuple[str, str]:
-    """Return ``(provider, model_name)`` when an opt-in API/NIM preset is selected."""
+    """Return ``(provider, model_name)`` when an opt-in API/NIM preset is selected.
+
+    ``local:`` is an offline-only selector: it must never be redirected to a remote
+    provider, either by an explicit argument or by ``ENGRAPHIS_EMBED_PROVIDER``.
+    """
     normalized_provider = (
         str(explicit_provider).strip().lower()
         if explicit_provider is not None
         else ""
     )
+    if raw_model_name.startswith(LOCAL_MODEL_PREFIX):
+        return "", raw_model_name
     if raw_model_name == NVIDIA_NIM_PREFIX:
         return "nvidia-nim", ""
     if raw_model_name.startswith(f"{NVIDIA_NIM_PREFIX}:"):
@@ -402,8 +410,17 @@ def _select_api_provider(
     for prefix in API_MODEL_PREFIXES:
         if raw_model_name.startswith(prefix):
             return "api", raw_model_name[len(prefix):].strip()
-    if normalized_provider in {"nvidia-nim", "api", "openai-compatible"}:
-        return ("nvidia-nim" if normalized_provider == "nvidia-nim" else "api"), raw_model_name
+    if normalized_provider:
+        if normalized_provider in {"local", "sentence-transformers"}:
+            return "", raw_model_name
+        if normalized_provider in {"nvidia-nim", "api", "openai-compatible"}:
+            return ("nvidia-nim" if normalized_provider == "nvidia-nim" else "api"), raw_model_name
+        if require_exact:
+            raise ValueError(
+                "Configured embed provider is not recognized "
+                "(valid: local, sentence-transformers, nvidia-nim, api, openai-compatible)"
+            )
+        return "", raw_model_name
     env_provider = os.environ.get("ENGRAPHIS_EMBED_PROVIDER", "").strip().lower()
     if raw_model_name and env_provider in {"nvidia-nim", "api", "openai-compatible"}:
         return ("nvidia-nim" if env_provider == "nvidia-nim" else "api"), raw_model_name
@@ -440,7 +457,9 @@ def get_embedder(
     """
     global LAST_EMBEDDER_ERROR
     raw_model_name = str(model_name).strip() if model_name else ""
-    api_provider, api_model_name = _select_api_provider(raw_model_name, provider)
+    api_provider, api_model_name = _select_api_provider(
+        raw_model_name, provider, require_exact=require_exact
+    )
     if api_provider:
         if immutable_models_required(require_immutable_models) and not str(revision or "").strip():
             raise ValueError(

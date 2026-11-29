@@ -703,6 +703,83 @@ def test_remote_nvidia_nim_never_exfiltrates_secret_memories_on_grounded_adaptiv
         svc.close()
 
 
+def test_legacy_metadata_secret_survives_correct_and_merge(tmp_path):
+    """Lifecycle finalizers must not reset a metadata-only secret flag to 'normal'.
+
+    ``SyncEngine.export_workspace()`` filters strictly on ``sensitivity != 'secret'``,
+    so a clobbered column silently makes the derived memory Cloud-Sync exportable.
+    """
+    from engraphis.core.interfaces import Scope
+    from engraphis.service import MemoryService
+
+    svc = MemoryService.create(str(tmp_path / "legacy_secret.db"), embed_model=None)
+    try:
+        wid = svc.store.get_or_create_workspace("acme")
+        rid = svc.store.get_or_create_repo(wid, "api")
+        marker = "LEGACY_SECRET_SENTINEL_91827"
+        m1 = svc.engine.remember(
+            f"Confidential legal note {marker} about the acquisition.",
+            workspace_id=wid, repo_id=rid, scope=Scope.REPO,
+            metadata={"sensitivity": "secret"},
+        )
+        m2 = svc.engine.remember(
+            f"Confidential legal note {marker} about the closing date.",
+            workspace_id=wid, repo_id=rid, scope=Scope.REPO,
+            metadata={"sensitivity": "secret"},
+        )
+        # Simulate the legacy shape: column says normal, metadata says secret.
+        svc.store.conn.execute("UPDATE memories SET sensitivity='normal' WHERE id=?", (m1,))
+        svc.store.conn.commit()
+
+        corrected = svc.engine.correct(m1, f"Corrected note {marker} one.", reason="fix")
+        col = svc.store.conn.execute(
+            "SELECT sensitivity FROM memories WHERE id=?", (corrected["id"],)
+        ).fetchone()[0]
+        assert col == "secret", "correct() reset a metadata-secret row to normal"
+
+        merged = svc.engine.merge(
+            [corrected["id"], m2], f"Merged legal note {marker}.", reason="combine"
+        )
+        col = svc.store.conn.execute(
+            "SELECT sensitivity FROM memories WHERE id=?", (merged["id"],)
+        ).fetchone()[0]
+        assert col == "secret", "merge() reset a metadata-secret row to normal"
+    finally:
+        svc.close()
+
+
+def test_local_prefix_is_never_redirected_to_a_remote_provider(monkeypatch):
+    """``local:`` means offline-only, so neither env nor an explicit arg may hijack it."""
+    from engraphis.backends.embedder_st import _select_api_provider
+
+    monkeypatch.setenv("ENGRAPHIS_EMBED_PROVIDER", "nvidia-nim")
+    assert _select_api_provider("local:/models/my-embed", None) == ("", "local:/models/my-embed")
+    assert _select_api_provider("local:nvidia/nv-embedqa-e5-v5", None) == (
+        "", "local:nvidia/nv-embedqa-e5-v5"
+    )
+
+    # An explicit local provider wins over the environment selector.
+    assert _select_api_provider("some/model", "local") == ("", "some/model")
+    assert _select_api_provider("some/model", "sentence-transformers") == ("", "some/model")
+
+    # An unknown explicit provider fails closed when exactness is required.
+    with pytest.raises(ValueError, match="not recognized"):
+        _select_api_provider("some/model", "bogus", require_exact=True)
+
+
+def test_unknown_sensitivity_labels_fail_closed_as_non_exportable():
+    """An unrecognized label must not pass as non-secret and leak to a remote provider."""
+    from engraphis.core.interfaces import is_secret_memory
+
+    assert is_secret_memory("secret", None) is True
+    assert is_secret_memory("restricted", None) is True
+    assert is_secret_memory("confidential", None) is True
+    assert is_secret_memory(None, {"sensitivity": "restricted"}) is True
+    assert is_secret_memory("normal", None) is False
+    assert is_secret_memory("sensitive", {"sensitivity": "normal"}) is False
+    assert is_secret_memory(None, None) is False
+
+
 def test_remote_nvidia_nim_never_exfiltrates_secret_memories_on_why_correct_approve_promote_merge_or_legacy_update(
     monkeypatch, tmp_path
 ):

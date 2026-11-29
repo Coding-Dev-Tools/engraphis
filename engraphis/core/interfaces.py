@@ -690,15 +690,26 @@ def is_remote_embedder(embedder: Any) -> bool:
     return bool(getattr(embedder, "is_remote", False))
 
 
+_EXPORTABLE_SENSITIVITIES = frozenset({"normal", "sensitive"})
+
+
 def is_secret_memory(
     sensitivity: Any = None,
     metadata: Any = None,
 ) -> bool:
-    """Return True when a record or its metadata classifies the memory as secret."""
-    if str(sensitivity or "").strip().casefold() == "secret":
+    """Return True when a record or its metadata makes the memory non-exportable.
+
+    The rest of the codebase treats only ``normal`` and ``sensitive`` as remotely
+    transmittable and fails closed on any other label, letting unknown values outrank
+    ``secret``. Applying the same allowlist here keeps an unrecognized label such as
+    ``restricted`` or ``confidential`` from silently passing as non-secret.
+    """
+    normalized = str(sensitivity or "").strip().casefold()
+    if normalized and normalized not in _EXPORTABLE_SENSITIVITIES:
         return True
     if isinstance(metadata, dict):
-        if str(metadata.get("sensitivity") or "").strip().casefold() == "secret":
+        meta_normalized = str(metadata.get("sensitivity") or "").strip().casefold()
+        if meta_normalized and meta_normalized not in _EXPORTABLE_SENSITIVITIES:
             return True
     return False
 

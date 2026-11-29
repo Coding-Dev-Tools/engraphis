@@ -3460,12 +3460,20 @@ class MemoryEngine:
 
         def finalize_correction(new_id: str) -> None:
             self.store.advance_memory_modified_hlc(new_id, commit=False)
+            # Legacy rows can carry the secret flag in metadata only. Dropping it here
+            # would restore the column to 'normal' and make the derived memory
+            # Cloud-Sync exportable, which filters strictly on sensitivity != 'secret'.
+            effective_sensitivity = (
+                "secret"
+                if is_secret_memory(old.sensitivity, old.metadata)
+                else (old.sensitivity or "normal")
+            )
             self.store.conn.execute(
                 "UPDATE memories SET pinned=?, sensitivity=?, stability=?, access_count=?, "
                 "last_access=? WHERE id=?",
                 (
                     int(old.pinned),
-                    old.sensitivity or "normal",
+                    effective_sensitivity,
                     old.stability,
                     old.access_count,
                     old.last_access,
@@ -3637,12 +3645,19 @@ class MemoryEngine:
 
             def finalize_approval(new_id: str) -> None:
                 self.store.advance_memory_modified_hlc(new_id, commit=False)
+                # Preserve a metadata-only secret flag so the approval cannot reset the
+                # column to 'normal' and expose the derived memory to Cloud Sync export.
+                effective_sensitivity = (
+                    "secret"
+                    if is_secret_memory(old.sensitivity, old.metadata)
+                    else (old.sensitivity or "normal")
+                )
                 self.store.conn.execute(
                     "UPDATE memories SET pinned=?, sensitivity=?, stability=?, "
                     "access_count=?, last_access=? WHERE id=?",
                     (
                         int(old.pinned),
-                        old.sensitivity or "normal",
+                        effective_sensitivity,
                         old.stability,
                         old.access_count,
                         old.last_access,
@@ -3944,8 +3959,15 @@ class MemoryEngine:
 
         importance = max([record.importance or 0.0 for record in sources] + [0.5])
         pinned_any = any(record.pinned for record in sources)
+        # A source may carry its secret flag in metadata only; fold that in before the
+        # lattice so the merge cannot launder it into a lower-sensitivity label.
         sensitivity = max(
-            (record.sensitivity or "normal" for record in sources),
+            (
+                "secret"
+                if is_secret_memory(record.sensitivity, record.metadata)
+                else (record.sensitivity or "normal")
+                for record in sources
+            ),
             key=lambda value: _SENSITIVITY_RANK.get(
                 value, len(_SENSITIVITY_RANK)
             ),
