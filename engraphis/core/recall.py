@@ -684,6 +684,7 @@ class RecallEngine:
                     existing_queries=planned_queries, arm_candidate_k=arm_candidate_k,
                     vector_search_ready=vector_search_ready and not vector_runtime_failed,
                     prompt_only=prompt_only, requested_historical=requested_historical,
+                    allow_remote=allow_remote,
                 )
                 if extra_runs:
                     query_runs.extend(extra_runs)
@@ -1275,10 +1276,20 @@ class RecallEngine:
         self, *, query: str, flt: SearchFilter, now: float, selected_profile: str,
         existing_queries: list[PlannedQuery], arm_candidate_k: int,
         vector_search_ready: bool, prompt_only: bool, requested_historical: bool,
+        allow_remote: bool = False,
     ) -> list[dict[str, Any]]:
-        """Run one bounded LLM query-expansion call when deterministic recall is weak."""
+        """Run one bounded LLM query-expansion call when deterministic recall is weak.
+
+        The expansion sends the caller's raw query to the planner, which may be a
+        remote backend. It therefore requires explicit ``allow_remote`` consent, is
+        screened for credential-like content first, and is dispatched through
+        ``_run_planner`` so the bounded deadline applies instead of running unbounded
+        on the caller's thread.
+        """
         planner = self.llm_query_planner
-        if planner is None:
+        if planner is None or not allow_remote:
+            return []
+        if _looks_sensitive_for_remote(query):
             return []
         cloned_flt = replace(
             flt,
@@ -1288,13 +1299,17 @@ class RecallEngine:
         )
         try:
             sanitized = _sanitize_plan(
-                planner.plan(query, filter=cloned_flt, timeout_s=min(self.planner_timeout_s, 2.5)),
+                self._run_planner(query, cloned_flt, timeout_s=min(self.planner_timeout_s, 2.5)),
                 query, selected_profile,
             )
         except Exception:
             return []
         seen = {" ".join(item.text.split()).casefold() for item in existing_queries}
-        new_items = [it for it in sanitized.queries[1:MAX_PLANNED_QUERIES]
+        # Never exceed the planned-query ceiling: the expansion appends to queries that
+        # are already planned, so cap by the remaining headroom rather than assuming an
+        # empty plan.
+        headroom = max(0, MAX_PLANNED_QUERIES - len(existing_queries))
+        new_items = [it for it in sanitized.queries[1:][:headroom]
                      if " ".join(it.text.split()).casefold() not in seen]
         if not new_items:
             return []
@@ -2645,14 +2660,50 @@ def _graph_traversal_details(query_runs: list[dict[str, Any]]) -> list[dict[str,
     return details
 
 
+_REMOTE_QUERY_SECRET_RE = re.compile(
+    r"(?:"
+    r"\bgh[pousr]_[A-Za-z0-9]{16,}"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bsk-[A-Za-z0-9_-]{16,}"
+    r"|\bxox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^\s:@/]+:[^\s@/]+@"
+    r"|(?i:\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token)"
+    r"\s*[=:]\s*\S{6,})"
+    r")"
+)
+
+
+def _looks_sensitive_for_remote(query: str) -> bool:
+    """Fail closed when a query carries credential-shaped content.
+
+    ``core/`` may not import the backend secret scanner, so this is a deliberately
+    narrow, deterministic screen run before any remote planner/LLM call.
+    """
+    return bool(_REMOTE_QUERY_SECRET_RE.search(str(query or "")))
+
+
 def _source_safety_metadata(record: MemoryRecord) -> dict:
-    """Project only trust flags needed by grounded recall, never caller metadata."""
+    """Project only trust flags needed by grounded recall, never caller metadata.
+
+    ``sensitivity`` is included because every remote (Jev/LLM) boundary must be able
+    to refuse secret-classified content. Omitting it let a confidential memory with no
+    regex-detectable secret literal reach a remote endpoint verbatim.
+    """
     metadata = record.metadata if isinstance(record.metadata, dict) else {}
     provenance = metadata.get("provenance")
     provenance = provenance if isinstance(provenance, dict) else {}
     quarantine = metadata.get("quarantine")
     quarantine = quarantine if isinstance(quarantine, dict) else {}
     out = {}
+    # A legacy row may carry the secret flag in metadata only; project the effective
+    # label so both storage shapes fail closed at the remote boundary.
+    sensitivity = str(
+        getattr(record, "sensitivity", None) or metadata.get("sensitivity") or ""
+    ).strip().casefold()
+    if sensitivity:
+        out["sensitivity"] = sensitivity
     trust = {}
     if provenance.get("trusted") is False:
         trust["trusted"] = False

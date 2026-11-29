@@ -4296,16 +4296,25 @@ def engraphis_update_memory(
 @smart_mcp.tool(
     name="engraphis_conflict_review",
     annotations={"title": "List pending/quarantined/conflicting memories", "readOnlyHint": True,
-                 "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+                 "destructiveHint": False, "idempotentHint": True,
+                 # advisory_triage may reach a remote Jev endpoint, so this tool is not
+                 # closed-world; declaring False here contradicted the implementation.
+                 "openWorldHint": True},
     structured_output=False,
 )
 def engraphis_conflict_review(
     workspace: Annotated[str, Field(description="Workspace.", max_length=200)] = "default",
     repo: Annotated[Optional[str], Field(description="Optional repo.", max_length=200)] = None,
     limit: Annotated[int, Field(description="Max items.", ge=1, le=100)] = 50,
-    advisory_triage: bool = False,
-    allow_remote: bool = False,
-    data_classification: str = "internal",
+    advisory_triage: Annotated[
+        bool, Field(description="Ask Jev to triage each conflict (advisory only).")
+    ] = False,
+    allow_remote: Annotated[
+        bool, Field(description="Permit a remote Jev call for advisory triage.")
+    ] = False,
+    data_classification: Annotated[
+        str, Field(description="Data classification: public, internal, or secret.")
+    ] = "internal",
 ) -> str:
     """List pending, quarantined, or conflicting memories (read-only)."""
     try:

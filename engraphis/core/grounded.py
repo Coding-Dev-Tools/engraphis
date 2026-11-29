@@ -60,6 +60,24 @@ _LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _SYNTHESIS_MODES = frozenset({"strict_extract", "cited_prose"})
 _JEV_BORDERLINE_FLOOR = 0.18
 _JEV_BORDERLINE_CEILING = 0.45
+# Only these labels may cross a remote (Jev/LLM) boundary. Anything else, including
+# unrecognized labels, fails closed.
+_REMOTE_SAFE_SENSITIVITIES = frozenset({"", "normal", "sensitive"})
+
+
+def _jev_remote_sources_allowed(chunks: list[dict]) -> bool:
+    """Whether every candidate chunk is safe to send to a remote adviser."""
+    for chunk in chunks:
+        metadata = chunk.get("metadata")
+        labels = [chunk.get("sensitivity")]
+        if isinstance(metadata, dict):
+            labels.append(metadata.get("sensitivity"))
+        for label in labels:
+            if str(label or "").strip().casefold() not in _REMOTE_SAFE_SENSITIVITIES:
+                return False
+    return True
+
+
 _QUERY_FRAMING_TERMS = {
     "what", "which", "who", "where", "when", "why", "how", "scheme", "format",
 }
@@ -464,13 +482,11 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     count_answer_tokens = result.token_counter or RegexTokenCounter()
     budget_tokens = result.usage.budget_tokens if result.usage is not None else 0
     advisory_support: Optional[dict] = None
-    jev_rescued = False
-    rescued_index: Optional[int] = None
-    jev_rejected = False
     if (chunks and decision_backend is not None and allow_remote is True
             and data_classification in {"public", "internal"}
             and min_support <= _JEV_BORDERLINE_CEILING
-            and _JEV_BORDERLINE_FLOOR <= support < _JEV_BORDERLINE_CEILING):
+            and _JEV_BORDERLINE_FLOOR <= support < _JEV_BORDERLINE_CEILING
+            and _jev_remote_sources_allowed(chunks)):
         top_index = max(range(len(per)), key=lambda idx: per[idx])
         try:
             jev_res = decision_backend.verify_grounded_support_result(
@@ -486,9 +502,9 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
             if jev_res.status == "decision" and (jev_res.confidence or 0.0) > 0.5:
                 prob = jev_res.support_probability
                 if jev_res.value is True and prob is not None and prob >= 0.70 and support < min_support:
-                    jev_rescued, rescued_index, advisory_support["action"] = True, top_index, "rescued"
+                    advisory_support["action"] = "would_rescue"
                 elif jev_res.value is False and prob is not None and prob <= 0.30:
-                    jev_rejected, advisory_support["action"] = True, "rejected"
+                    advisory_support["action"] = "would_reject"
         except Exception:
             advisory_support = {"status": "fallback", "action": "none", "fallback_reason": "remote_unavailable"}
 
@@ -525,14 +541,10 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     }
     recall_metadata["usage"]["answer_tokens"] = 0
 
-    if jev_rejected:
-        return GroundedAnswer(
-            grounded=False, abstained=True, support=support,
-            reason="jev advisory support check judged top evidence insufficient",
-            **recall_metadata,
-        )
-
-    if not chunks or (support < min_support and not jev_rescued):
+    # The abstain gate is deterministic and may not be overridden by a remote adviser.
+    # A Jev decision never admits evidence below GROUNDED_SUPPORT_FLOOR; letting it do
+    # so would break the grounded contract and could reinforce a sub-floor memory.
+    if not chunks or support < min_support:
         return GroundedAnswer(
             grounded=False, abstained=True, support=support,
             reason=(f"no memory in scope sufficiently supports this query "
@@ -547,7 +559,7 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     admitted = [
         (chunks[idx], per[idx])
         for idx in range(len(chunks))
-        if per[idx] >= min_support or (jev_rescued and idx == rescued_index)
+        if per[idx] >= min_support
     ]
     ranked = sorted(admitted, key=lambda pair: pair[1], reverse=True)[:max_citations]
     citations = [{
