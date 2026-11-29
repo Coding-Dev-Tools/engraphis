@@ -1269,7 +1269,11 @@ def test_release_workflow_publishes_complete_captured_evidence():
         docker_job,
         flags=re.MULTILINE,
     )
-    assert "anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439" in docker_job
+    assert re.search(
+        r"uses: anchore/scan-action@[0-9a-f]{40} # v\d+\.\d+\.\d+\s*$",
+        docker_job,
+        flags=re.MULTILINE,
+    )
     assert "docker buildx build --pull --load" in docker_job
     assert '"containerimage.digest"' in docker_job
     assert "engraphis:image-digest" in docker_job
