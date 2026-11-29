@@ -1272,6 +1272,50 @@ class RecallEngine:
             return value
         raise value
 
+    def _run_expansion_planner(
+        self, planner: Any, query: str, planner_filter: SearchFilter, *,
+        timeout_s: Optional[float] = None,
+    ) -> RetrievalPlan:
+        """Run the opt-in LLM expansion planner under the shared deadline budget.
+
+        ``llm_query_planner`` is a separate collaborator from ``query_planner``, so it
+        cannot go through ``_run_planner``. It still must not run unbounded on the
+        caller's thread, so it uses the same slot + daemon-worker + join deadline.
+        """
+        timeout = self.planner_timeout_s if timeout_s is None else min(
+            self.planner_timeout_s, max(0.0, timeout_s),
+        )
+        if timeout <= 0 or not self._planner_slot.acquire(blocking=False):
+            raise TimeoutError("planner deadline unavailable")
+        deadline = time.monotonic() + timeout
+        outcome: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
+
+        def invoke() -> None:
+            try:
+                remaining = max(0.0, deadline - time.monotonic())
+                outcome.put((True, planner.plan(
+                    query, filter=planner_filter, timeout_s=remaining,
+                )))
+            except Exception as exc:
+                outcome.put((False, exc))
+            finally:
+                self._planner_slot.release()
+
+        worker = threading.Thread(
+            target=invoke, name="engraphis-llm-expansion-planner", daemon=True,
+        )
+        worker.start()
+        worker.join(max(0.0, deadline - time.monotonic()))
+        if worker.is_alive():
+            raise TimeoutError("planner deadline exceeded")
+        try:
+            succeeded, value = outcome.get_nowait()
+        except queue.Empty as exc:
+            raise RuntimeError("planner terminated without a result") from exc
+        if succeeded:
+            return value
+        raise value
+
     def _expand_low_recall_with_llm(
         self, *, query: str, flt: SearchFilter, now: float, selected_profile: str,
         existing_queries: list[PlannedQuery], arm_candidate_k: int,
@@ -1299,7 +1343,10 @@ class RecallEngine:
         )
         try:
             sanitized = _sanitize_plan(
-                self._run_planner(query, cloned_flt, timeout_s=min(self.planner_timeout_s, 2.5)),
+                self._run_expansion_planner(
+                    planner, query, cloned_flt,
+                    timeout_s=min(self.planner_timeout_s, 2.5),
+                ),
                 query, selected_profile,
             )
         except Exception:

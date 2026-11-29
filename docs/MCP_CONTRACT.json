@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "875120d413322dd5dab32272aeb1fc610a744a0fc4d9e8df78a3350d16375243",
+  "sha256": "a31e1904b8a0bc9f948a9ef8ad2caf2cf3d58760080625cb28e71916e37552ae",
   "surfaces": {
     "classic": [
       {
@@ -3735,7 +3735,7 @@
         "annotations": {
           "destructiveHint": false,
           "idempotentHint": true,
-          "openWorldHint": false,
+          "openWorldHint": true,
           "readOnlyHint": true,
           "title": "List pending/quarantined/conflicting memories"
         },
@@ -3744,16 +3744,19 @@
           "properties": {
             "advisory_triage": {
               "default": false,
+              "description": "Ask Jev to triage each conflict (advisory only).",
               "title": "Advisory Triage",
               "type": "boolean"
             },
             "allow_remote": {
               "default": false,
+              "description": "Permit a remote Jev call for advisory triage.",
               "title": "Allow Remote",
               "type": "boolean"
             },
             "data_classification": {
               "default": "internal",
+              "description": "Data classification: public, internal, or secret.",
               "title": "Data Classification",
               "type": "string"
             },

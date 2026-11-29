@@ -180,8 +180,12 @@ def test_grounded_borderline_bounds_and_cited_prose_entailment():
         decision_backend=stub_of(AdvisoryDecisionResult("decision", value=True, confidence=0.8, support_probability=0.9)),
         allow_remote=True,
     )
-    assert rescued.grounded and rescued.advisory_support["action"] == "rescued"
-    assert [c["id"] for c in rescued.citations] == ["m1"] and timeouts[-1] == 2.5
+    # Jev is advisory only: it may report that it *would* rescue, but the deterministic
+    # support floor still governs `grounded` and citation admission.
+    assert not rescued.grounded and rescued.abstained
+    assert rescued.citations == []
+    assert rescued.advisory_support["action"] == "would_rescue"
+    assert timeouts[-1] == 2.5
 
     strict = build_grounded_answer(
         "credentials", res, _embedder([0.40, 0.20]), min_support=0.80,
@@ -191,11 +195,13 @@ def test_grounded_borderline_bounds_and_cited_prose_entailment():
     assert strict.abstained and strict.advisory_support is None
 
     rejected = build_grounded_answer(
-        "credentials", _recall_fixture(["PASETO auth tokens."]), _embedder(0.35), min_support=0.25,
+        "credentials", _recall_fixture(["PASETO auth tokens."]), _embedder(0.35), min_support=0.40,
         decision_backend=stub_of(AdvisoryDecisionResult("decision", value=False, confidence=0.8, support_probability=0.1)),
         allow_remote=True,
     )
-    assert rejected.abstained and rejected.advisory_support["action"] == "rejected"
+    # Support 0.35 sits below the 0.40 floor and inside the advisory band, so the
+    # deterministic gate abstains and Jev only records that it would have rejected.
+    assert rejected.abstained and rejected.advisory_support["action"] == "would_reject"
 
     db_res = _recall_fixture(["Primary database is PostgreSQL 16.", "WAL mode and nightly backups are mandatory."])
     emb, llm_of = _embedder(0.85), lambda text: SimpleNamespace(complete=lambda _m: text)  # noqa: E731
@@ -235,7 +241,14 @@ def test_low_recall_expansion_and_budget_tuple_unpacking(monkeypatch):
         assert svc.engine.recall("relational socket multiplexer", workspace_id=wid, planning="auto").count == 0 and calls == []
 
         budget_mod.managed_allowance_tracker = lambda: SimpleNamespace(can_call=lambda priority="interactive": (True, "ok"))
-        weak = svc.engine.recall("relational socket multiplexer", workspace_id=wid, planning="auto")
+        # Without explicit remote consent the raw query must never leave the process.
+        no_consent = svc.engine.recall("relational socket multiplexer", workspace_id=wid, planning="auto")
+        assert no_consent.count == 0 and calls == []
+
+        weak = svc.engine.recall(
+            "relational socket multiplexer", workspace_id=wid, planning="auto",
+            allow_remote=True, data_classification="internal",
+        )
         assert len(calls) == 1 and any("PgBouncer" in c["content"] for c in weak.chunks)
     finally:
         svc.close()
