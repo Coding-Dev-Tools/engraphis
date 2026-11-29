@@ -6982,6 +6982,8 @@
     };
   }
 
+  let cloudAllowancesRefreshInFlight = 0;
+
   function renderCloudAllowances(data, error = null) {
     const body = byId('cloud-allowances-body');
     const settingsSummary = byId('settings-allowances-summary');
@@ -7055,7 +7057,10 @@
   async function loadCloudAllowances({ refresh = false } = {}) {
     const request = beginScopedRequest('cloud-allowances');
     const refreshButton = byId('cloud-allowances-refresh');
-    if (refresh && refreshButton) refreshButton.disabled = true;
+    if (refresh) {
+      cloudAllowancesRefreshInFlight += 1;
+      if (refreshButton) refreshButton.disabled = true;
+    }
     try {
       const suffix = refresh ? '?refresh=true' : '';
       const data = await api(`/v2/cloud/allowances${suffix}`, { signal: request.signal });
@@ -7066,8 +7071,11 @@
       if (!isCurrentScopedRequest(request)) return;
       renderCloudAllowances(state.cloudAllowances, error);
     } finally {
-      if (refresh && refreshButton && isCurrentScopedRequest(request)) {
-        refreshButton.disabled = false;
+      if (refresh) {
+        cloudAllowancesRefreshInFlight = Math.max(0, cloudAllowancesRefreshInFlight - 1);
+        if (refreshButton) {
+          refreshButton.disabled = cloudAllowancesRefreshInFlight > 0;
+        }
       }
     }
   }

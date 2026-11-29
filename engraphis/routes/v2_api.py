@@ -4405,18 +4405,6 @@ def _reject_allowance_json_constant(token: str):
     raise ValueError(f"unsupported JSON constant: {token}")
 
 
-def _propagate_cloud_billing_denial() -> None:
-    _clear_cloud_allowances_cache()
-    try:
-        from engraphis import cloud_session
-        record_fn = getattr(cloud_session, "record_billing_denial", None)
-        if callable(record_fn):
-            record_fn()
-    except Exception:  # noqa: BLE001 - best-effort denial persistence
-        logger.warning("cloud allowances billing denial persistence failed")
-    _deny_entitlement_cache()
-
-
 def _sanitize_allowance_text(value: object, *, max_len: int = 120) -> Optional[str]:
     if not isinstance(value, str):
         return None
@@ -4538,7 +4526,7 @@ def _fetch_cloud_usage_json(
         except Exception:
             pass
         if code == 402:
-            _propagate_cloud_billing_denial()
+            _record_authoritative_denial()
             return None, "unauthorized"
         return (None, "unauthorized") if code in (401, 403) else (None, "unavailable")
     except (OSError, ValueError, TimeoutError, http.client.HTTPException):
@@ -4548,7 +4536,7 @@ def _fetch_cloud_usage_json(
         return None, "unavailable"
     try:
         payload = json.loads(raw.decode("utf-8"), parse_constant=_reject_allowance_json_constant)
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return None, "unavailable"
     return (payload, "ok") if isinstance(payload, dict) else (None, "unavailable")
 
@@ -4677,8 +4665,8 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                 None, require_compute=False, deadline=deadline,
             )
         except (cloud_session.CloudSessionError, TimeoutError, OSError, ValueError) as exc:
-            if getattr(exc, "status", None) == 402:
-                _propagate_cloud_billing_denial()
+            if getattr(exc, "status", None) in (401, 402, 403):
+                _record_authoritative_denial()
                 return _fallback(True, "unauthorized", checked_at)
             return _fallback(True, "offline", checked_at)
 
