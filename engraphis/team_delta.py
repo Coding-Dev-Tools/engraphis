@@ -19,6 +19,7 @@ Security invariants:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -197,6 +198,12 @@ def _default_http_post(
         raise TeamDeltaError(f"team API rejected request (HTTP {exc.code}){detail}") from None
     except urllib.error.URLError as exc:
         raise TeamDeltaError(f"team API request failed: {exc.reason}") from None
+    except http.client.HTTPException as exc:
+        # IncompleteRead / BadStatusLine / RemoteDisconnected are not OSError or
+        # ValueError; without this they escape as an unhandled traceback.
+        raise TeamDeltaError(
+            f"team API transport error ({type(exc).__name__})"
+        ) from None
     except (OSError, ValueError) as exc:
         # Never echo raw ValueError text from http.client (may contain Authorization header).
         raise TeamDeltaError(f"team API transport error ({type(exc).__name__})") from None
@@ -214,8 +221,14 @@ def _existing_team_memories(
     workspace_id: str,
     *,
     include_retired: bool = False,
+    origin: Optional[str] = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Index local memories carrying ``metadata.team_memory_id``."""
+    """Index local memories carrying ``metadata.team_memory_id``.
+
+    ``origin`` isolates the Team control plane that produced a row. Two origins can
+    legitimately use the same ``team_memory_id``, so a tombstone from one origin must
+    never retire or erase rows cached from another.
+    """
     from engraphis.core.store import _loads
 
     sql = (
@@ -232,6 +245,10 @@ def _existing_team_memories(
         meta = _loads(row["metadata"], {})
         if not isinstance(meta, dict):
             continue
+        if origin is not None:
+            row_origin = meta.get("team_origin")
+            if isinstance(row_origin, str) and row_origin.strip() and row_origin.strip() != origin:
+                continue
         team_id = meta.get("team_memory_id")
         if isinstance(team_id, str) and team_id.strip():
             by_team_id.setdefault(team_id.strip(), []).append(
@@ -358,7 +375,7 @@ def pull_team_delta(
     headers = {"Authorization": f"Bearer {auth_value}"}
 
     existing_all = (
-        _existing_team_memories(service, ws_id, include_retired=True)
+        _existing_team_memories(service, ws_id, include_retired=True, origin=origin)
         if ws_id is not None
         else {}
     )
@@ -428,7 +445,10 @@ def pull_team_delta(
             if repo and raw_item_repo and raw_item_repo != repo:
                 blocked_items += 1
                 continue
-            item_repo = raw_item_repo or repo
+            # Keep workspace-wide items (repo=None) workspace-wide. Coercing them to the
+            # caller's --repo hashes a repo into the content digest, so alternating
+            # --repo api / --repo web syncs rewrite a new copy and retire the other.
+            item_repo = raw_item_repo
             if not team_id or not content:
                 blocked_items += 1
                 continue

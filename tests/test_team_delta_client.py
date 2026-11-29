@@ -106,6 +106,77 @@ def test_pull_team_delta_paginates_dedupes_updates_and_evicts_tombstones(tmp_pat
         svc.close()
 
 
+def test_workspace_wide_items_stay_workspace_wide_across_repo_syncs(tmp_path: Path) -> None:
+    """A repo=None Team item must not be rewritten into whichever --repo syncs next.
+
+    Coercing it to the caller's repo hashes the repo into the content digest, so
+    alternating --repo api / --repo web syncs rewrite a new copy and retire the other.
+    """
+    svc = _make_service(tmp_path)
+    item = _item("mem_team_wide", "Architectural decision: all money moves use integer cents.")
+
+    def transport_for(repo_page: dict[str, Any]):
+        def _t(url, payload, headers, timeout):
+            return repo_page
+        return _t
+
+    page = {"workspace": "acme", "items": [item], "tombstones": [],
+            "next_cursor": "c1", "next_tombstone_sequence": 1, "has_more": False}
+    try:
+        first = pull_team_delta(
+            svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_x",
+            repo="api", transport=transport_for(page),
+        )
+        assert first["added"] == 1
+
+        # Syncing the same workspace with a different repo must be a no-op, not a rewrite.
+        second = pull_team_delta(
+            svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_x",
+            repo="web", transport=transport_for(page),
+        )
+        assert second["added"] == 0
+        assert second["updated"] == 0
+        assert second["tombstones_retired"] == 0
+        assert second["unchanged"] == 1
+    finally:
+        svc.close()
+
+
+def test_team_origin_isolation_prevents_cross_origin_tombstone_erasure(tmp_path: Path) -> None:
+    """A tombstone from one Team origin must not erase rows cached from another."""
+    svc = _make_service(tmp_path)
+    item = _item("mem_shared_id", "Security policy: rotate relay signing keys every 90 days.")
+    try:
+        origin_a = pull_team_delta(
+            svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_a",
+            transport=lambda url, payload, headers, timeout: {
+                "workspace": "acme", "items": [item], "tombstones": [],
+                "next_cursor": "c1", "next_tombstone_sequence": 1, "has_more": False,
+            },
+        )
+        assert origin_a["added"] == 1
+
+        # A different Team origin reuses the same team_memory_id but has no local row.
+        origin_b = pull_team_delta(
+            svc, workspace="acme", team_url="http://127.0.0.1:8789", bearer="tok_b",
+            transport=lambda url, payload, headers, timeout: {
+                "workspace": "acme", "items": [],
+                "tombstones": [{"memory_id": "mem_shared_id", "kind": "erase", "sequence": 2}],
+                "next_cursor": "c2", "next_tombstone_sequence": 2, "has_more": False,
+            },
+        )
+        assert origin_b["tombstones_purged"] == 0
+
+        # The row cached from the other origin must still be present.
+        ws_id = svc._lookup_workspace("acme")
+        remaining = svc.store.conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE workspace_id = ?", (ws_id,)
+        ).fetchone()[0]
+        assert remaining >= 1
+    finally:
+        svc.close()
+
+
 def test_pull_team_delta_blocks_secrets_and_poisoning_defense_in_depth(tmp_path: Path) -> None:
     svc = _make_service(tmp_path)
     gh_token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5P6Q7R8"
