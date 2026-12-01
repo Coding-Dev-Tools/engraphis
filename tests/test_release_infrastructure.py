@@ -693,6 +693,7 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
     expected_overrides = {
         "@hono/node-server": "^2.1.8",
         "body-parser": "^2.4.0",
+        "cross-spawn": "^7.1.2",
         "fast-uri": "^3.1.9",
         "hono": "^4.13.18",
         "minimatch": "^11.0.3",
