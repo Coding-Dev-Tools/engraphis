@@ -850,3 +850,152 @@ def test_untrusted_values_never_reach_markup_or_inline_handlers():
         source = path.read_text(encoding="utf-8")
         for sink in (".innerHTML", "insertAdjacentHTML", ".outerHTML", "document.write("):
             assert sink not in source, (path.name, sink)
+
+
+@requires_node
+def test_focus_refresh_rechecks_a_pro_trial_after_an_inactive_entitlement():
+    """Resuming Ledger re-reads access without redirecting or starting a purchase."""
+
+    source = SCRIPT.read_text(encoding="utf-8")
+    refresh_section = _section(
+        source,
+        "  let lastLicenseCheck = 0;",
+        "  boot();",
+    )
+    prelude = r"""
+'use strict';
+const listeners = { window: {}, document: {} };
+const requests = [];
+const navigations = [];
+const fetches = [];
+const charges = [];
+const notices = [];
+const uiUpdates = [];
+const replies = [
+  { plan: 'local', access_state: 'inactive', is_trial: false },
+  { plan: 'pro', access_state: 'trial', is_trial: true },
+];
+let now = 20_000;
+Date.now = () => now;
+const location = {
+  _href: 'http://127.0.0.1:8700/#/manage',
+  get href() { return this._href; },
+  set href(value) { navigations.push(String(value)); this._href = String(value); },
+  assign(value) { navigations.push(String(value)); },
+  replace(value) { navigations.push(String(value)); },
+};
+globalThis.location = location;
+globalThis.fetch = async input => {
+  fetches.push(String(input));
+  throw new Error('unexpected direct fetch');
+};
+const state = {
+  booted: true,
+  connectionLost: false,
+  view: 'manage',
+  manageTab: 'plans',
+  license: { plan: 'local', access_state: 'inactive' },
+};
+const api = async (route, options = {}) => {
+  requests.push({ route, method: options.method || 'GET' });
+  if (route !== '/license' || (options.method && options.method !== 'GET')) {
+    throw new Error(`unexpected request: ${options.method || 'GET'} ${route}`);
+  }
+  const reply = replies.shift();
+  if (!reply) throw new Error('no synthetic license reply remains');
+  return reply;
+};
+const window = {
+  location,
+  open(value) { navigations.push(String(value)); },
+  addEventListener(type, handler) { listeners.window[type] = handler; },
+};
+const document = {
+  visibilityState: 'visible',
+  addEventListener(type, handler) { listeners.document[type] = handler; },
+};
+const updatePlanBadge = () => uiUpdates.push('plan-badge');
+const renderSidebarCta = () => uiUpdates.push('sidebar-cta');
+const renderCloudAccountSettings = () => uiUpdates.push('cloud-account');
+const renderLicenseStatus = () => uiUpdates.push('license-status');
+const renderPlans = () => uiUpdates.push('plans');
+const showNotice = message => notices.push(message);
+const charge = (...args) => charges.push(args);
+"""
+    driver = r"""
+(async () => {
+  await listeners.window.focus();
+  if (state.license.access_state !== 'inactive') throw new Error('inactive reply ignored');
+  if (notices.length !== 0) throw new Error('inactive entitlement showed an active notice');
+
+  now += 10_001;
+  await listeners.window.focus();
+  if (state.license.plan !== 'pro' || state.license.access_state !== 'trial') {
+    throw new Error('focus did not apply the refreshed Pro trial');
+  }
+  if (requests.some(request => request.route !== '/license' || request.method !== 'GET')) {
+    throw new Error(`focus made a non-license request: ${JSON.stringify(requests)}`);
+  }
+  if (navigations.length || fetches.length || charges.length) {
+    throw new Error('focus redirected, fetched directly, or started a charge');
+  }
+  if (notices.join('|') !== 'Engraphis Cloud trial active (PRO).') {
+    throw new Error('trial activation notice was not rendered');
+  }
+
+  state.license = { plan: 'local', access_state: 'inactive' };
+  replies.push({ plan: 'pro', access_state: 'trial', is_trial: true });
+  now += 10_001;
+  document.visibilityState = 'hidden';
+  listeners.document.visibilitychange();
+  await new Promise(resolve => setImmediate(resolve));
+  if (requests.length !== 2 || notices.length !== 1) {
+    throw new Error('hidden visibility dispatched an entitlement refresh');
+  }
+
+  document.visibilityState = 'visible';
+  listeners.document.visibilitychange();
+  await new Promise(resolve => setImmediate(resolve));
+  if (state.license.plan !== 'pro' || state.license.access_state !== 'trial') {
+    throw new Error('visible event did not apply the refreshed Pro trial');
+  }
+  if (requests.some(request => request.route !== '/license' || request.method !== 'GET')) {
+    throw new Error(`visibility made a non-license request: ${JSON.stringify(requests)}`);
+  }
+  if (navigations.length || fetches.length || charges.length) {
+    throw new Error('visibility redirected, fetched directly, or started a charge');
+  }
+  if (notices.length !== 2 || notices[1] !== 'Engraphis Cloud trial active (PRO).') {
+    throw new Error('visible trial activation notice was not rendered');
+  }
+  process.stdout.write(JSON.stringify({ requests, access: state.license.access_state,
+    plan: state.license.plan, notices, uiUpdates, navigations, fetches, charges }));
+})().catch(error => {
+  process.stderr.write(`${error.stack || error}\n`);
+  process.exitCode = 1;
+});
+"""
+    runner = "\n".join([
+        prelude,
+        _ledger_declaration("licenseAccessState"),
+        _ledger_declaration("licensePlanKey"),
+        refresh_section,
+        driver,
+    ])
+    result = subprocess.run(
+        ["node", "-e", runner], capture_output=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["requests"] == [
+        {"route": "/license", "method": "GET"},
+        {"route": "/license", "method": "GET"},
+        {"route": "/license", "method": "GET"},
+    ]
+    assert report["access"] == "trial"
+    assert report["plan"] == "pro"
+    assert report["notices"] == [
+        "Engraphis Cloud trial active (PRO).",
+        "Engraphis Cloud trial active (PRO).",
+    ]
+    assert report["navigations"] == report["fetches"] == report["charges"] == []
