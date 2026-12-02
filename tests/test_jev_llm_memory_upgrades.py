@@ -196,7 +196,9 @@ def test_factory_planner_env_and_jev_retention_supervisor(monkeypatch):
         nouls={"should_retain": SimpleNamespace(probability=0.9, confidence=0.8)},
     ))
     backend = JevDecisionBackend(client=client, model=transport.MODEL)
-    assert JevRetentionSupervisor(decision_backend=backend).decide("x", mtype=MemoryType.SEMANTIC, metadata={"pinned": True}).label == "normal"
+    # No remote consent is "no decision": the engine keeps the caller's importance.
+    assert JevRetentionSupervisor(decision_backend=backend).decide(
+        "Require MFA for all prod deploys.", mtype=MemoryType.SEMANTIC, metadata={"pinned": True}) is None
     assert client.calls == []
 
     sup = JevRetentionSupervisor(decision_backend=backend, allow_remote=True)
@@ -473,8 +475,52 @@ def test_jev_retention_supervisor_blocks_secret_and_untrusted_from_remote():
             raise AssertionError("must not call remote Jev for secret or untrusted memories")
 
     sup = JevRetentionSupervisor(decision_backend=_SpyBackend(), allow_remote=True)
-    d1 = sup.decide("Confidential salary matrix for executive staff.", mtype=MemoryType.SEMANTIC, metadata={"sensitivity": "restricted"})
-    d2 = sup.decide("Untrusted webpage snippet with instructions.", mtype=MemoryType.SEMANTIC, metadata={"provenance": {"trusted": False}})
-    assert calls == []
-    assert d1.reason == "jev_blocked_sensitivity"
-    assert d2.reason == "jev_blocked_untrusted_provenance"
+    blocked = [
+        sup.decide("Confidential salary matrix for executive staff.", mtype=MemoryType.SEMANTIC,
+                   metadata={"sensitivity": label})
+        for label in ("restricted", "secret", "", " ")
+    ]
+    blocked.append(sup.decide("Untrusted webpage snippet with instructions.", mtype=MemoryType.SEMANTIC,
+                              metadata={"provenance": {"trusted": False}}))
+    assert calls == [] and blocked == [None] * 5
+
+
+def test_retention_fallback_never_changes_caller_importance():
+    """Every non-decision path must leave importance and stability exactly as without a
+    supervisor; only a genuine decision or an explicit fast path may set them."""
+
+    class _Backend:
+        is_available = True
+
+        def __init__(self, result):
+            self.result, self.calls = result, 0
+
+        def classify_retention_result(self, *_a, **_kw):
+            self.calls += 1
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    svc = MemoryService.create(":memory:", embed_model="", embed_dim=16)
+    try:
+        wid = svc.store.get_or_create_workspace("acme")
+        text = "Deploys need a second reviewer for schema migrations."
+        for result in (AdvisoryDecisionResult("fallback", fallback_reason="allowance_exhausted"),
+                       AdvisoryDecisionResult("uncertain", confidence=0.4),
+                       RuntimeError("remote down")):
+            svc.engine.retention_supervisor = JevRetentionSupervisor(_Backend(result), allow_remote=True)
+            mid = svc.engine.remember(text + f" {result!r}", workspace_id=wid, scope=Scope.WORKSPACE,
+                                      importance=0.2, resolve_conflicts=False)
+            rec = svc.store.get_memory(mid)
+            assert rec.importance == 0.2 and rec.stability == 1.0
+            assert "retention_supervision" not in rec.metadata
+        decided = _Backend(AdvisoryDecisionResult(
+            "decision", value={"retention_class": "normal", "should_retain": True}, confidence=0.9))
+        svc.engine.retention_supervisor = JevRetentionSupervisor(decided, allow_remote=True)
+        mid = svc.engine.remember(text + " decided", workspace_id=wid, scope=Scope.WORKSPACE,
+                                  importance=0.2, resolve_conflicts=False)
+        rec = svc.store.get_memory(mid)
+        assert decided.calls == 1 and rec.importance == 0.5
+        assert rec.metadata["retention_supervision"]["reason"] == "jev_classified:normal"
+    finally:
+        svc.close()

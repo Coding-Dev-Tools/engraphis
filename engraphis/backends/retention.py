@@ -12,6 +12,7 @@ import re
 from typing import Optional
 
 from engraphis.core.interfaces import MemoryType, RetentionDecision, RetentionSupervisor
+from engraphis.core.poisoning import remote_processing_allowed
 from engraphis.core.retention_policy import MAX_STABILITY_DAYS, MIN_STABILITY_DAYS
 
 _SCHEMA = {
@@ -113,7 +114,13 @@ class JevRetentionSupervisor:
 
     def decide(
         self, content: str, *, title: str = "", mtype: MemoryType, metadata: Optional[dict] = None,
-    ) -> RetentionDecision:
+    ) -> Optional[RetentionDecision]:
+        """Return a decision only for an explicit fast path or a genuine Jev answer.
+
+        Every other path (no consent, backend unavailable, quota or deadline, a
+        sensitivity or provenance block, an uncertain answer) returns ``None``: no
+        decision, so the engine keeps the caller's importance and default stability.
+        """
         meta = metadata if isinstance(metadata, dict) else {}
         explicit = str(meta.get("retention_class") or "").strip().lower()
         if explicit in _RETENTION_PRESETS:
@@ -121,30 +128,31 @@ class JevRetentionSupervisor:
         if mtype == MemoryType.WORKING and len((content or "").strip()) < _TINY_WORKING_MAX_CHARS:
             return _preset_decision("ephemeral", "fast_path_transient_working")
 
-        sensitivity = str(meta.get("sensitivity") or "").strip().casefold()
-        if sensitivity not in {"", "normal", "sensitive"}:
-            return _preset_decision("normal", "jev_blocked_sensitivity")
+        backend = self.decision_backend
+        if not self.allow_remote or backend is None or not getattr(backend, "is_available", False):
+            return None
+        # A new write is stored with the default ``normal`` column label; a legacy
+        # metadata label can only restrict it (empty or unknown fails closed).
+        if not remote_processing_allowed("normal", meta):
+            return None
         provenance = meta.get("provenance")
         if isinstance(provenance, dict) and provenance.get("trusted") is False:
-            return _preset_decision("normal", "jev_blocked_untrusted_provenance")
-
-        backend = self.decision_backend
-        if self.allow_remote and backend is not None and getattr(backend, "is_available", False):
-            try:
-                result = backend.classify_retention_result(
-                    content, title=title, mtype=mtype.value if hasattr(mtype, "value") else str(mtype),
-                    allow_remote=True, data_classification=self.data_classification, timeout_s=self.timeout_s,
-                )
-                if result.status == "decision" and isinstance(result.value, dict):
-                    label = str(result.value.get("retention_class") or "normal").strip().lower()
-                    label = label if label in _RETENTION_PRESETS else "normal"
-                    reason = f"jev_classified:{label}"
-                    if result.value.get("should_retain") is False:
-                        label, reason = "ephemeral", "jev_classified:ephemeral:discard_advised"
-                    return _preset_decision(label, reason)
-            except Exception:
-                pass
-        return _preset_decision("normal", "jev_fallback_normal")
+            return None
+        try:
+            result = backend.classify_retention_result(
+                content, title=title, mtype=mtype.value if hasattr(mtype, "value") else str(mtype),
+                allow_remote=True, data_classification=self.data_classification, timeout_s=self.timeout_s,
+            )
+        except Exception:
+            return None
+        if result.status != "decision" or not isinstance(result.value, dict):
+            return None
+        label = str(result.value.get("retention_class") or "normal").strip().lower()
+        label = label if label in _RETENTION_PRESETS else "normal"
+        reason = f"jev_classified:{label}"
+        if result.value.get("should_retain") is False:
+            label, reason = "ephemeral", "jev_classified:ephemeral:discard_advised"
+        return _preset_decision(label, reason)
 
 
 def _resolve_jev_decision_backend():

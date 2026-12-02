@@ -1943,9 +1943,10 @@ class MemoryEngine:
                           metadata: dict, importance: float) -> tuple[float, float, dict]:
         """Apply an explicit host hint or the optional supervisor.
 
-        Supervision is advisory and bounded: failures preserve today's default
-        ``importance``/``stability`` and ``retain=False`` becomes an ephemeral candidate,
-        never a dropped write.
+        Supervision is advisory and bounded: a supervisor that raises or returns
+        ``None`` (no decision: no consent, backend unavailable, quota, or a sensitivity
+        block) preserves the caller's ``importance`` and the default stability, and
+        ``retain=False`` becomes an ephemeral candidate, never a dropped write.
         """
         raw = metadata.get("retention_supervision")
         decision = None
