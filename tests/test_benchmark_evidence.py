@@ -34,8 +34,8 @@ from eval.performance import run as run_performance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-windows-monotonic-now-ts-20261202.json"
-PUBLIC_OFFLINE_SHA = "b79ef53430ae34139d3af38531a15cc2c4b383f06e364c507822ece290e4a20e"
+PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-windows-coarse-clock-supersession-20261202.json"
+PUBLIC_OFFLINE_SHA = "4d8bc87407d95ae112828368bd893a2c645b95196cfbf141c8e058fa62dcc588"
 
 
 @pytest.fixture(scope="module")
