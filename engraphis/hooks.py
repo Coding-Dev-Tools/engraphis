@@ -26,6 +26,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
+from engraphis.core.fsutil import is_link_indirection
 from engraphis.core.poisoning import prompt_eligible
 from engraphis.core.secrets import SecretDetectedError, redact_secrets, reject_secrets
 
@@ -34,7 +35,7 @@ BRIEFING_HOOK_NAME = "engraphis-session-briefing"
 CAPTURE_HOOK_NAME = "engraphis-passive-capture"
 LEGACY_CC_SESSION_KEY = "cc-engraphis-session-start"
 _MAX_WORKSPACE_HASH_SCAN = 50_000
-_WINDOWS_SHELL_META_RE = re.compile(r'[\r\n\x00%&|<>^]')
+_WINDOWS_SHELL_META_RE = re.compile(r'[\r\n\x00"%&|<>^!;`$]')
 _POSIX_BAD_ARG_RE = re.compile(r'[\r\n\x00]')
 
 # Deterministic signal markers identifying durable engineering knowledge rather than
@@ -115,9 +116,29 @@ def extract_durable_candidates(
     return candidates
 
 
+def _has_link_indirection(path: Path) -> bool:
+    """Return True if *path* or any existing ancestor is a symlink or NTFS junction."""
+    for candidate in (path, *path.parents):
+        try:
+            info = os.lstat(str(candidate))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if stat.S_ISLNK(info.st_mode) or is_link_indirection(info):
+            return True
+    return False
+
+
 def _read_jsonl_assistant_tail(path: Path, *, max_messages: int = 6, max_bytes: int = 65536) -> str:
     """Safely read a bounded tail of a regular non-symlink JSONL transcript."""
-    if path.is_symlink():
+    if _has_link_indirection(path):
+        return ""
+    try:
+        linfo = os.lstat(str(path))
+    except OSError:
+        return ""
+    if not stat.S_ISREG(linfo.st_mode):
         return ""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
@@ -126,7 +147,7 @@ def _read_jsonl_assistant_tail(path: Path, *, max_messages: int = 6, max_bytes: 
         return ""
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or (st.st_ino and linfo.st_ino and (st.st_dev, st.st_ino) != (linfo.st_dev, linfo.st_ino)):
             return ""
         size = st.st_size
         skipped_head = size > max_bytes
@@ -397,16 +418,23 @@ def _existing_workspace_content_hashes(
         return hashes
     if repo:
         repo_id = service._lookup_repo(ws_id, repo)
-        if not repo_id:
-            # No repo row yet, so nothing captured under this repo can already exist.
-            return hashes
-        cur = conn.execute(
-            "SELECT content FROM memories WHERE workspace_id = ? "
-            "AND valid_to IS NULL AND expired_at IS NULL "
-            "AND (scope = 'workspace' OR (scope = 'repo' AND repo_id = ?)) "
-            "ORDER BY rowid DESC LIMIT ?",
-            (ws_id, repo_id, _MAX_WORKSPACE_HASH_SCAN),
-        )
+        if repo_id:
+            cur = conn.execute(
+                "SELECT content FROM memories WHERE workspace_id = ? "
+                "AND valid_to IS NULL AND expired_at IS NULL "
+                "AND (scope = 'workspace' OR (scope = 'repo' AND repo_id = ?)) "
+                "ORDER BY rowid DESC LIMIT ?",
+                (ws_id, repo_id, _MAX_WORKSPACE_HASH_SCAN),
+            )
+        else:
+            # No repo row yet, but workspace-wide memories are still visible from every repo.
+            cur = conn.execute(
+                "SELECT content FROM memories WHERE workspace_id = ? "
+                "AND valid_to IS NULL AND expired_at IS NULL "
+                "AND scope = 'workspace' "
+                "ORDER BY rowid DESC LIMIT ?",
+                (ws_id, _MAX_WORKSPACE_HASH_SCAN),
+            )
     else:
         cur = conn.execute(
             "SELECT content FROM memories WHERE workspace_id = ? "
@@ -552,7 +580,7 @@ def _quote_cmd_arg(value: str) -> str:
     """Quote a command argument safely for shell execution across POSIX and Windows."""
     raw = str(value)
     if os.name == "nt":
-        if _WINDOWS_SHELL_META_RE.search(raw):
+        if _WINDOWS_SHELL_META_RE.search(raw) or raw.endswith("\\"):
             raise ValueError("hook command path contains unsafe shell metacharacters")
         quoted = subprocess.list2cmdline([raw])
         return quoted if quoted.startswith('"') else f'"{quoted}"'
@@ -592,7 +620,7 @@ def _utc_stamp() -> str:
 
 
 def _assert_not_symlink(path: Path, action: str) -> None:
-    if path.is_symlink() or path.parent.is_symlink():
+    if _has_link_indirection(path):
         raise ValueError(f"refusing to {action} symlinked hook config: {path}")
 
 

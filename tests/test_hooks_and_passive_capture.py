@@ -534,3 +534,37 @@ def test_cursor_after_agent_response_workspace_roots_shell_safety_and_quarantine
         assert brief["count"] == 0
     finally:
         svc.close()
+
+
+def test_passive_capture_dedupes_workspace_memory_when_repo_is_new(tmp_path):
+    """Workspace-wide facts must still deduplicate on first capture in a brand-new repo."""
+    from engraphis.hooks import stage_passive_capture
+    from engraphis.service import MemoryService
+
+    svc = MemoryService.create(db_path=str(tmp_path / "hooks.db"))
+    try:
+        fact = "Decision: always require idempotency keys on billing webhooks."
+        svc.remember(fact, workspace="acme")
+        res = stage_passive_capture(svc, fact, workspace="acme", repo="new-repo")
+        assert res["stored_count"] == 0
+        assert res["skipped_duplicates"] >= 1
+    finally:
+        svc.close()
+
+
+def test_quote_cmd_arg_rejects_windows_shell_breakout_chars(monkeypatch):
+    """Windows shell quoting must reject quote, semicolon, dollar, backtick, bang, trailing backslash."""
+    from engraphis import hooks
+
+    monkeypatch.setattr(hooks.os, "name", "nt")
+    bad_paths = (
+        'C:\\bin\\a"b.exe',
+        "C:\\bin\\a;b.exe",
+        "C:\\bin\\$x.exe",
+        "C:\\bin\\a!b.exe",
+        "C:\\bin\\`id`",
+        "C:\\bin\\",
+    )
+    for bad in bad_paths:
+        with pytest.raises(ValueError, match="unsafe shell metacharacters"):
+            hooks._quote_cmd_arg(bad)

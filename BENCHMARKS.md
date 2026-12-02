@@ -96,12 +96,12 @@ interpretation and do not count as additional benchmark-quality gains.
 Every exact public aggregate retained below comes from the checked-in, public-safe
 [`offline-fixtures-passive-capture-hooks-20261129.json`](docs/benchmark-evidence/offline-fixtures-passive-capture-hooks-20261129.json) artifact. Its
 SHA-256 is
-`b1a1a62a126c891679c35f2d1c263ceab3d23b74c334c488bc78acbfbfafa43b`, also recorded in the
+`c348052684db44d8827286d72a52f5d7f6fca30bcebc982bc42ffe85de90a510`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`4f917652c67d88c4fd0955bf3db2219c6fedc2e5a55071a23f39f3aebdff00c1`. The artifact defines
+`83c4b11bba78a7a5cc731f79222296a7c2bfc3437cb74d2174cc803833234f9b`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
