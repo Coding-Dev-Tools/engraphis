@@ -6,7 +6,7 @@
     "python": "3.11.17",
     "vector_backend": "numpy"
   },
-  "generated_on": "2026-12-01",
+  "generated_on": "2026-12-02",
   "privacy": {
     "contains_answers": false,
     "contains_customer_data": false,
@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "ccc641facbc3c12084e53dc945f729952f1b883f1c654b7dea6adb02a5429419",
+    "digest": "2a39d131ca141557e6e8a33b17f075f25f8f81063a0e7ec64c7ac67b7611d786",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -226,7 +226,7 @@
       "engraphis/stores/ledger.py": "df5cbb30d977decc0a9c3a2365c9c115cfbb5fe951bae48446436661c80e5d30",
       "engraphis/stores/vaults.py": "2c986129b9d1e7aab33e18a3b9a278eb5ad2236895587f69b5816a5d96796bc3",
       "engraphis/stores/vectors.py": "45a1baca381fc647548cc89424eb36d5853f7562c275b191b35b99339a190b7d",
-      "engraphis/team_delta.py": "f64f593512e6b9a2afc4290456fca740c5023a7572e6aaeb78b6123b79c9ce4d",
+      "engraphis/team_delta.py": "b8c7b98dda565c4e760e0849bc3e1aadcc13a326fe8137387e89dcad56868c58",
       "engraphis/update_check.py": "ffbf5ef682fb15177915073ebc0b5eab4dee9092bbf0f58d36a8a54c6605ccf4",
       "eval/__init__.py": "639f0c6d9d6aac8ff6dc605a34a0a301058905cc53bff4eaed5912247f0e7c56",
       "eval/ablation.py": "16f159dee75d2f96cc42f230c2403fa19ea0bda7091c4823660da553463a194a",

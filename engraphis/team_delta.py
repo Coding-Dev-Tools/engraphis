@@ -794,6 +794,10 @@ def push_team_proposals(
             prov = {}
         if not isinstance(meta, dict):
             meta = {}
+        meta_sens = str(meta.get("sensitivity") or "").strip().lower()
+        if meta_sens and meta_sens not in _ALLOWED_PUSH_SENSITIVITIES:
+            skipped_scope_or_quarantine += 1
+            continue
 
         if meta.get("team_memory_id") or meta.get("capture_mode") == "team_delta_sync":
             continue
