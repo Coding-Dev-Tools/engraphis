@@ -4434,6 +4434,14 @@ def _first_present(mapping: dict, *keys: str) -> object:
     return None
 
 
+# Server-provided ``availability_reason`` values mapped to dedicated dashboard statuses.
+# Unknown reasons keep the generic status so a new server code never mislabels a bucket.
+_ALLOWANCE_REASON_STATUS = {
+    "not_configured": "not_configured",
+    "rolling_allowance_exhausted": "exhausted",
+}
+
+
 def _default_allowance_bucket(default_limit: int, status: str) -> dict:
     return {
         "available": False, "remaining": None, "limit": default_limit,
@@ -4459,7 +4467,7 @@ def _normalize_allowance_bucket(
         None,
     )
     limit = next(
-        (v for src in sources if (v := _nonneg_allowance_int(src.get("limit")))),
+        (v for src in sources if (v := _nonneg_allowance_int(src.get("limit"))) is not None),
         default_limit,
     )
     used = next(
@@ -4481,7 +4489,11 @@ def _normalize_allowance_bucket(
         status = "exhausted" if remaining == 0 else "available"
     else:
         explicit_status = _sanitize_allowance_text(payload.get("status"), max_len=48)
-        if explicit_status:
+        reason = payload.get("availability_reason")
+        reason_status = _ALLOWANCE_REASON_STATUS.get(reason) if isinstance(reason, str) else None
+        if reason_status:
+            status = reason_status
+        elif explicit_status:
             status = explicit_status
         elif remaining == 0 and fallback_status == "unavailable":
             status = "exhausted"
@@ -4534,7 +4546,8 @@ def _fetch_cloud_usage_json(
         if code == 402:
             _record_authoritative_denial()
             return None, "unauthorized"
-        return (None, "unauthorized") if code in (401, 403) else (None, "unavailable")
+        # 401/403 (including llm_insufficient_scope) are credential problems, not billing.
+        return (None, "reconnect_required") if code in (401, 403) else (None, "unavailable")
     except (OSError, ValueError, TimeoutError, http.client.HTTPException):
         return None, "offline"
 
@@ -4671,9 +4684,10 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                 None, require_compute=False, deadline=deadline,
             )
         except (cloud_session.CloudSessionError, TimeoutError, OSError, ValueError) as exc:
-            if getattr(exc, "status", None) in (401, 402, 403):
+            exc_status = getattr(exc, "status", None)
+            if exc_status in (401, 402, 403):
                 _record_authoritative_denial()
-                return _fallback(True, "unauthorized", checked_at)
+                return _fallback(True, "unauthorized" if exc_status == 402 else "reconnect_required", checked_at)
             return _fallback(True, "offline", checked_at)
 
         after = _validated_control()
@@ -4682,13 +4696,13 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
 
         llm_budget = min(max(0.0, deadline - time.monotonic()) / 2.0, _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
         llm_raw, llm_status = _fetch_cloud_usage_json(after, "/v1/llm/usage", access_token, time.monotonic() + llm_budget)
-        if llm_status == "unauthorized":
-            jev_raw, jev_status = None, "unauthorized"
+        if llm_status in ("unauthorized", "reconnect_required"):
+            jev_raw, jev_status = None, llm_status
             access_state = str(hosted_plan_summary().get("access_state") or access_state)
         else:
             jev_deadline = min(deadline, time.monotonic() + _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
             jev_raw, jev_status = _fetch_cloud_usage_json(after, "/v1/jev/usage", access_token, jev_deadline)
-            if jev_status == "unauthorized":
+            if jev_status in ("unauthorized", "reconnect_required"):
                 access_state = str(hosted_plan_summary().get("access_state") or access_state)
 
         payload = {

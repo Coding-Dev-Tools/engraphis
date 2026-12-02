@@ -6943,7 +6943,7 @@
   }
 
   function formatAllowanceTile(bucket, unitLabel, defaultLimit) {
-    const limit = Number.isFinite(Number(bucket && bucket.limit)) && Number(bucket.limit) > 0
+    const limit = Number.isFinite(Number(bucket && bucket.limit)) && Number(bucket.limit) >= 0 && bucket.limit !== null && bucket.limit !== ''
       ? Number(bucket.limit)
       : defaultLimit;
     const hasRemaining = bucket && bucket.remaining !== null && bucket.remaining !== undefined
@@ -6970,6 +6970,18 @@
         meta: 'Engraphis Cloud could not be reached right now. Local processing remains active.',
       };
     }
+    if (status === 'not_configured') {
+      return {
+        value: `Managed AI LLM not enabled (${limit.toLocaleString()} / day limit)`,
+        meta: 'Managed AI LLM is not enabled on this Engraphis Cloud deployment. Local processing remains active.',
+      };
+    }
+    if (status === 'reconnect_required') {
+      return {
+        value: `Reconnect Engraphis Cloud (up to ${limit.toLocaleString()} / day)`,
+        meta: 'Engraphis Cloud did not accept this connection. Run engraphis connect again to restore managed allowances. Local memories stay usable.',
+      };
+    }
     if (status === 'trial_expired' || status === 'lapsed' || status === 'unauthorized') {
       return {
         value: `Paused (up to ${limit.toLocaleString()} / day on active Pro & Team)`,
@@ -6994,7 +7006,9 @@
     if (body) {
       body.replaceChildren();
       if (error && !data) {
-        body.append(empty(`Live quota check unavailable: ${error.message}`));
+        body.append(empty(error.status === 404
+          ? 'Live quota check is not available on this Engraphis server. Update Engraphis to see live allowances; local processing is unaffected.'
+          : `Live quota check unavailable: ${error.message}`));
       } else {
         const grid = node('div', 'cloud-allowances-grid');
         [

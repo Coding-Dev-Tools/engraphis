@@ -36,7 +36,7 @@ apply the changes you choose.
 
 Every legitimate Pro user and each eligible Team named seat (including paid viewers) with an active paid or trial entitlement automatically receives up to **100 AI LLM calls per person per day**, free, via Engraphis Cloud's included managed AI LLM. No personal API key is needed and no overage is charged.
 
-Once you connect your client with `engraphis connect --token <CONNECT_TOKEN>`, your Engraphis runtime automatically pairs this 100/day managed AI LLM with the 250/day managed Jev decision allowance for four concrete improvements to your agentic memory system:
+Once you connect your client with `engraphis connect --token <CONNECT_TOKEN>`, your Engraphis runtime automatically pairs this 100/day managed AI LLM with the 250/day managed Jev decision allowance for five concrete improvements to your agentic memory system:
 
 - **Capture distillation and knowledge-graph relations:** Ingested session notes and documents are distilled into clean atomic facts, entities, keywords, and knowledge-graph relations (`llm_structured`) so later recalls are sharper without manual tagging.
 - **Cited proactive briefings and grounded Q&A:** `engraphis_proactive_context(synthesize=True)` and `engraphis_grounded_recall(synthesize=True)` produce concise, citation-verified summaries drawn directly from your local memories.

@@ -965,3 +965,69 @@ def test_normalize_allowance_bucket_marks_zero_remaining_unavailable_as_exhauste
     )
     assert bucket["status"] == "exhausted"
     assert bucket["remaining"] == 0
+
+
+def test_cloud_allowances_cache_expires_after_ttl_with_injected_clock(monkeypatch, tmp_path):
+    """The 60s cache serves until the TTL boundary, then refetches (no real sleeping)."""
+    import types
+
+    client, _cs, v2_api = _setup_connected_allowances(monkeypatch, tmp_path)
+    assert v2_api._CLOUD_ALLOWANCES_CACHE_TTL_SECONDS == 60
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(
+        v2_api, "time",
+        types.SimpleNamespace(monotonic=lambda: clock["now"], time=lambda: 1.0),
+    )
+    calls: list[str] = []
+
+    def _fake_fetch(control_url, path, access_token, deadline):
+        calls.append(path)
+        key = "remaining_requests" if path == "/v1/llm/usage" else "remaining_decisions"
+        return ({"available": True, "windows": [{"seconds": 86400, "limit": 100, key: 5}]}, "ok")
+
+    monkeypatch.setattr(v2_api, "_fetch_cloud_usage_json", _fake_fetch)
+    assert client.get("/api/v2/cloud/allowances").json()["cached"] is False
+    assert len(calls) == 2
+    clock["now"] += 59.9
+    assert client.get("/api/v2/cloud/allowances").json()["cached"] is True
+    assert len(calls) == 2
+    clock["now"] += 0.2
+    assert client.get("/api/v2/cloud/allowances").json()["cached"] is False
+    assert len(calls) == 4
+
+
+def test_normalize_allowance_bucket_maps_known_reasons_and_keeps_zero_limit():
+    from engraphis.routes.v2_api import _normalize_allowance_bucket
+
+    def norm(payload):
+        return _normalize_allowance_bucket(
+            payload, remaining_key="remaining_requests", used_key="requests_used", default_limit=100,
+        )
+
+    assert norm({"available": False, "availability_reason": "not_configured"})["status"] == "not_configured"
+    assert norm(
+        {"available": False, "availability_reason": "rolling_allowance_exhausted"}
+    )["status"] == "exhausted"
+    assert norm({"available": False, "availability_reason": "brand_new_code"})["status"] == "unavailable"
+    assert norm({"available": True, "limit": 0, "remaining_requests": 0})["limit"] == 0
+
+
+def test_fetch_cloud_usage_json_separates_reconnect_from_billing_denials(monkeypatch):
+    import io
+    import time
+    import urllib.error
+
+    from engraphis import hosted_client
+    from engraphis.routes import v2_api
+
+    monkeypatch.setattr(v2_api, "_record_authoritative_denial", lambda: None)
+    for code, expected in ((401, "reconnect_required"), (403, "reconnect_required"), (402, "unauthorized")):
+        class _Opener:
+            def open(self, req, timeout=None, _code=code):
+                raise urllib.error.HTTPError(req.full_url, _code, "denied", {}, io.BytesIO(b""))
+
+        monkeypatch.setattr(hosted_client, "build_pinned_https_opener", lambda *h, _o=_Opener: _o())
+        payload, status = v2_api._fetch_cloud_usage_json(
+            "https://api.engraphis.test", "/v1/llm/usage", "tok_x", time.monotonic() + 5.0,
+        )
+        assert payload is None and status == expected
