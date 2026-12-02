@@ -951,3 +951,17 @@ def test_cloud_allowances_session_isolation_toctou_and_402_denial(monkeypatch, t
         "https://api.engraphis.test", "/v1/llm/usage", "tok_x", time.monotonic() + 5.0
     )
     assert nan_payload is None and nan_status == "unavailable"
+
+
+def test_normalize_allowance_bucket_marks_zero_remaining_unavailable_as_exhausted():
+    from engraphis.routes.v2_api import _normalize_allowance_bucket
+
+    bucket = _normalize_allowance_bucket(
+        {"available": False, "remaining_requests": 0, "limit": 100},
+        remaining_key="remaining_requests",
+        used_key="requests_used",
+        default_limit=100,
+        fallback_status="unavailable",
+    )
+    assert bucket["status"] == "exhausted"
+    assert bucket["remaining"] == 0

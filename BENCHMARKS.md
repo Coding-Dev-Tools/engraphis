@@ -96,12 +96,12 @@ interpretation and do not count as additional benchmark-quality gains.
 Every exact public aggregate retained below comes from the checked-in, public-safe
 [`offline-fixtures-allowance-denial-20261129.json`](docs/benchmark-evidence/offline-fixtures-allowance-denial-20261129.json) artifact. Its
 SHA-256 is
-`aa474b96d0b50a893661479037f650eaaa82462e920e9a76681cb01b24a88b64`, also recorded in the
+`3eddd14608c8d7b4e363f666be67436765b1064400822e1d61ba85b9ab1f77c6`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`a712a06972deec2f9c0a81fffd1aa7852c8699bfb38e1e1674780ad214e88a9e`. The artifact defines
+`a4ae95a0c564f13b9c027c9d62550b2ec656746bc8d5f6669ce13e8e924e467e`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 

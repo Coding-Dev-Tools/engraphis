@@ -4480,7 +4480,13 @@ def _normalize_allowance_bucket(
     if available:
         status = "exhausted" if remaining == 0 else "available"
     else:
-        status = _sanitize_allowance_text(payload.get("status"), max_len=48) or fallback_status
+        explicit_status = _sanitize_allowance_text(payload.get("status"), max_len=48)
+        if explicit_status:
+            status = explicit_status
+        elif remaining == 0 and fallback_status == "unavailable":
+            status = "exhausted"
+        else:
+            status = fallback_status
     return {
         "available": available, "remaining": remaining, "limit": limit, "used": used,
         "resets_at": resets_at, "window_seconds": window_seconds, "status": status,
@@ -4676,8 +4682,14 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
 
         llm_budget = min(max(0.0, deadline - time.monotonic()) / 2.0, _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
         llm_raw, llm_status = _fetch_cloud_usage_json(after, "/v1/llm/usage", access_token, time.monotonic() + llm_budget)
-        jev_deadline = min(deadline, time.monotonic() + _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
-        jev_raw, jev_status = _fetch_cloud_usage_json(after, "/v1/jev/usage", access_token, jev_deadline)
+        if llm_status == "unauthorized":
+            jev_raw, jev_status = None, "unauthorized"
+            access_state = str(hosted_plan_summary().get("access_state") or access_state)
+        else:
+            jev_deadline = min(deadline, time.monotonic() + _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
+            jev_raw, jev_status = _fetch_cloud_usage_json(after, "/v1/jev/usage", access_token, jev_deadline)
+            if jev_status == "unauthorized":
+                access_state = str(hosted_plan_summary().get("access_state") or access_state)
 
         payload = {
             "connected": True, "plan": plan, "access_state": access_state,
