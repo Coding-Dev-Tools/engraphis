@@ -457,9 +457,15 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines).replace("\u2014", "-")
 
 
+def _prog_name(argv: Optional[list[str]]) -> str:
+    """`engraphis audit` keeps its name (scripts.entry sets argv[0]); otherwise the console name."""
+    invoked = sys.argv[0] if argv is None and sys.argv else ""
+    return invoked if invoked.startswith("engraphis ") else "engraphis-audit"
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="engraphis-audit" if argv is not None else None,
+        prog=_prog_name(argv),
         description="Run a 60-second offline coding-agent memory audit in an isolated SQLite DB.",
     )
     parser.add_argument(

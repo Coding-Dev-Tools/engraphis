@@ -159,6 +159,10 @@ release whose README contains the `mcp-name:` marker is live; registry validatio
 that README from PyPI and fails against an older release. Keep the `server.json` version in
 lockstep with the package version (`tests/test_packaging.py` enforces this).
 
+After the first release that ships `engraphis-audit`, remove the temporary "new in the next
+release" notes and the `uvx --from git+https://...` fallback from `README.md` and
+`docs/recipes/*.md`; that fallback installs unpinned `main`.
+
 ## Public installed evidence
 
 New release evidence requires all six installed surface cells: MCP and dashboard

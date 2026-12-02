@@ -264,5 +264,5 @@ def test_resolve_git_none_without_absolute_path_entries(monkeypatch, tmp_path: P
 
 
 def test_sanitize_subject_strips_format_characters() -> None:
-    raw = "fix​: a‮token⁦ swap"
+    raw = "fix\u200b: a\u202etoken\u2066 swap"
     assert audit._sanitize_subject(raw) == "fix: atoken swap"
