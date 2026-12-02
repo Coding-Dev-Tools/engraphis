@@ -6943,12 +6943,15 @@
   }
 
   function formatAllowanceTile(bucket, unitLabel, defaultLimit) {
-    const limit = Number.isFinite(Number(bucket && bucket.limit)) && Number(bucket.limit) >= 0 && bucket.limit !== null && bucket.limit !== ''
+    // A first-load failure renders with no data at all; never dereference a missing bucket.
+    bucket = bucket || {};
+    const limit = bucket.limit !== null && bucket.limit !== undefined && bucket.limit !== ''
+      && Number.isFinite(Number(bucket.limit)) && Number(bucket.limit) >= 0
       ? Number(bucket.limit)
       : defaultLimit;
-    const hasRemaining = bucket && bucket.remaining !== null && bucket.remaining !== undefined
+    const hasRemaining = bucket.remaining !== null && bucket.remaining !== undefined
       && Number.isFinite(Number(bucket.remaining));
-    if (bucket && bucket.available && hasRemaining) {
+    if (bucket.available && hasRemaining) {
       const remaining = Math.max(0, Number(bucket.remaining));
       return {
         value: `${remaining.toLocaleString()} / ${limit.toLocaleString()} ${unitLabel} left today`,
@@ -6957,23 +6960,35 @@
           : 'Active automatically through your connected Engraphis Cloud session. No API key needed.',
       };
     }
-    const status = text(bucket && bucket.status);
+    const status = text(bucket.status);
     if (status === 'exhausted') {
       return {
         value: `0 / ${limit.toLocaleString()} ${unitLabel} left today`,
         meta: 'Daily allowance reached. Local deterministic fallback stays active with zero overage.',
       };
     }
-    if (status === 'offline' || status === 'unavailable') {
+    if (status === 'offline') {
       return {
         value: `Quota unavailable (${limit.toLocaleString()} / day limit)`,
         meta: 'Engraphis Cloud could not be reached right now. Local processing remains active.',
       };
     }
+    if (status === 'unavailable') {
+      return {
+        value: `Quota unavailable (${limit.toLocaleString()} / day limit)`,
+        meta: 'The live allowance is not available right now. Local processing remains active.',
+      };
+    }
+    if (status === 'not_supported') {
+      return {
+        value: `Live quota not reported (${limit.toLocaleString()} / day limit)`,
+        meta: 'This Engraphis Cloud server does not report live allowances yet. Local processing remains active.',
+      };
+    }
     if (status === 'not_configured') {
       return {
-        value: `Managed AI LLM not enabled (${limit.toLocaleString()} / day limit)`,
-        meta: 'Managed AI LLM is not enabled on this Engraphis Cloud deployment. Local processing remains active.',
+        value: `Not enabled on this deployment (${limit.toLocaleString()} / day limit)`,
+        meta: 'This managed service is not enabled on this Engraphis Cloud deployment. Local processing remains active.',
       };
     }
     if (status === 'reconnect_required') {

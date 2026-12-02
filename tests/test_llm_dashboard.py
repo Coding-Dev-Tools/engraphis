@@ -1021,7 +1021,10 @@ def test_fetch_cloud_usage_json_separates_reconnect_from_billing_denials(monkeyp
     from engraphis.routes import v2_api
 
     monkeypatch.setattr(v2_api, "_record_authoritative_denial", lambda: None)
-    for code, expected in ((401, "reconnect_required"), (403, "reconnect_required"), (402, "unauthorized")):
+    for code, expected in (
+        (401, "reconnect_required"), (403, "reconnect_required"), (402, "unauthorized"),
+        (404, "not_supported"), (500, "unavailable"),
+    ):
         class _Opener:
             def open(self, req, timeout=None, _code=code):
                 raise urllib.error.HTTPError(req.full_url, _code, "denied", {}, io.BytesIO(b""))
@@ -1031,3 +1034,42 @@ def test_fetch_cloud_usage_json_separates_reconnect_from_billing_denials(monkeyp
             "https://api.engraphis.test", "/v1/llm/usage", "tok_x", time.monotonic() + 5.0,
         )
         assert payload is None and status == expected
+
+
+def test_allowance_tile_survives_missing_bucket_and_words_each_status():
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    ledger = (Path(__file__).resolve().parents[1]
+              / "engraphis" / "dashboard_assets" / "ledger.js").read_text(encoding="utf-8")
+    tile_fn = ledger[ledger.index("  function formatAllowanceTile("):
+                     ledger.index("\n  let cloudAllowancesRefreshInFlight")]
+    script = (
+        "const text = value => value == null ? '' : String(value);\n" + tile_fn + "\n"
+        "const f = formatAllowanceTile;\n"
+        "console.log(JSON.stringify({\n"
+        "  missing: f(null, 'AI LLM calls', 100),\n"
+        "  notSupported: f({status: 'not_supported'}, 'AI LLM calls', 100),\n"
+        "  jevNotConfigured: f({status: 'not_configured', limit: 250}, 'Jev decision calls', 250),\n"
+        "  unavailable: f({status: 'unavailable'}, 'AI LLM calls', 100),\n"
+        "  offline: f({status: 'offline'}, 'AI LLM calls', 100),\n"
+        "  zeroLimit: f({available: true, remaining: 0, limit: 0}, 'AI LLM calls', 100),\n"
+        "}));\n"
+    )
+    proc = subprocess.run([node, "-"], input=script, capture_output=True, text=True,
+                          timeout=30, check=True)
+    tiles = json.loads(proc.stdout)
+    # A first-load failure (no data at all) must render, not throw.
+    assert tiles["missing"]["value"].startswith("Up to 100 AI LLM calls")
+    assert "does not report live allowances" in tiles["notSupported"]["meta"]
+    # The shared tile also renders Jev, so "not enabled" copy must not name a product.
+    jev = tiles["jevNotConfigured"]["value"] + tiles["jevNotConfigured"]["meta"]
+    assert "not enabled" in jev and "LLM" not in jev
+    assert "could not be reached" in tiles["offline"]["meta"]
+    assert "could not be reached" not in tiles["unavailable"]["meta"]
+    assert tiles["zeroLimit"]["value"].startswith("0 / 0 ")

@@ -4547,7 +4547,10 @@ def _fetch_cloud_usage_json(
             _record_authoritative_denial()
             return None, "unauthorized"
         # 401/403 (including llm_insufficient_scope) are credential problems, not billing.
-        return (None, "reconnect_required") if code in (401, 403) else (None, "unavailable")
+        if code in (401, 403):
+            return None, "reconnect_required"
+        # An older Cloud without this usage endpoint answers 404; it is reachable.
+        return (None, "not_supported") if code == 404 else (None, "unavailable")
     except (OSError, ValueError, TimeoutError, http.client.HTTPException):
         return None, "offline"
 
@@ -4688,6 +4691,10 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
             if exc_status in (401, 402, 403):
                 _record_authoritative_denial()
                 return _fallback(True, "unauthorized" if exc_status == 402 else "reconnect_required", checked_at)
+            if exc_status == 409:
+                # Local session conditions (refresh lock, unsafe or invalid saved session), not
+                # a network failure; "could not be reached" would be wrong.
+                return _fallback(True, "unavailable", checked_at)
             return _fallback(True, "offline", checked_at)
 
         after = _validated_control()
