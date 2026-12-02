@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-windows-clock-20261125.json`](docs/benchmark-evidence/offline-fixtures-windows-clock-20261125.json) artifact. Its
+[`offline-fixtures-windows-monotonic-now-ts-20261202.json`](docs/benchmark-evidence/offline-fixtures-windows-monotonic-now-ts-20261202.json) artifact. Its
 SHA-256 is
-`2b03358c47e0d4aa57fb8f3d032a784afb28cf3eae87f8b5ea4ff356a47d6507`, also recorded in the
+`b79ef53430ae34139d3af38531a15cc2c4b383f06e364c507822ece290e4a20e`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`6ab5a5d264c4755154f45f46c63cf727ec5effd3624ac6bcced033cd25e72db8`. The artifact defines
+`e06851d0b11c9ca190927256586e47d034c3ef4d4353af6d39bcdc0af58f8fd2`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -134,7 +134,7 @@ retrieval-quality improvement. It does not qualify browser behavior, hosted serv
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-windows-clock-20261125.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-windows-monotonic-now-ts-20261202.json
 ```
 
 The earlier release-review predecessors,
@@ -207,13 +207,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-windows-clock-20261125.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-windows-monotonic-now-ts-20261202.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-windows-clock-20261125.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-windows-monotonic-now-ts-20261202.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).
