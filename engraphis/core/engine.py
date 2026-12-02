@@ -1362,7 +1362,7 @@ class MemoryEngine:
                             for sibling_i, rec in resolved
                             if rec.mtype == item["mtype"]
                         ]
-                        item_started = time.monotonic()
+                        wall_wait_sink: list = []
                         result = self._resolve_and_store(
                             item["content"], text=item["text"], vec=item["vec"],
                             workspace_id=workspace_id, repo_id=repo_id,
@@ -1382,12 +1382,12 @@ class MemoryEngine:
                             defer_external_index=external_index,
                             extra_neighbors=extra_neighbors,
                             _max_wall_wait_s=min(0.05, max(0.0, batch_wait_remaining)),
+                            _wall_wait_sink=wall_wait_sink,
                         )
-                        if result.get("op") == "invalidate":
-                            batch_wait_remaining = max(
-                                0.0,
-                                batch_wait_remaining - (time.monotonic() - item_started),
-                            )
+                        # Charge only the time actually spent waiting for a clock tick.
+                        batch_wait_remaining = max(
+                            0.0, batch_wait_remaining - sum(wall_wait_sink)
+                        )
                         results.append(result)
                         mid = result.get("id")
                         if (
@@ -1533,7 +1533,8 @@ class MemoryEngine:
                            transactional_finalizer: Optional[Callable[[str], None]] = None,
                            defer_external_index: bool = False,
                            extra_neighbors: Optional[list] = None,
-                           _max_wall_wait_s: float = 0.05) -> dict:
+                           _max_wall_wait_s: float = 0.05,
+                           _wall_wait_sink: Optional[list] = None) -> dict:
         """The resolve→insert body of ``remember_with_resolution``. The caller holds
         ``self._write_lock`` for the whole call (atomicity of the resolve decision).
 
@@ -1736,9 +1737,12 @@ class MemoryEngine:
         ):
             predecessor = self.store.get_memory(target_id)
             if predecessor is not None and predecessor.valid_from is not None:
+                wait_started = time.monotonic()
                 ts = next_wall_ts_after(
                     predecessor.valid_from, max_wait_s=_max_wall_wait_s
                 )
+                if _wall_wait_sink is not None:
+                    _wall_wait_sink.append(max(0.0, time.monotonic() - wait_started))
                 rec.valid_from = ts
                 rec.ingested_at = ts
                 rec.last_access = ts

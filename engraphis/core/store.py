@@ -274,6 +274,9 @@ def next_wall_ts_after(floor_ts: float, *, max_wait_s: float = 0.05) -> float:
     When ``engraphis.core.store.now_ts`` or ``time.time`` is mocked in tests,
     or when ``floor_ts`` lies beyond ``max_wait_s`` in the future, returns the
     current ``now_ts()`` immediately so fail-closed guards remain intact.
+
+    The bounded wait only happens on coarse clocks and can occur while the SQLite writer is held
+    (at most 50 ms per write and 0.5 s per ``remember_many`` batch).
     """
     validated_floor = _finite_timestamp(floor_ts, "floor_ts")
     if validated_floor is None:
@@ -6265,7 +6268,7 @@ class Store:
                 row is not None
                 and row["valid_from"] is not None
                 and at_ts is not None
-                and at_ts < row["valid_from"]
+                and (at_ts < row["valid_from"] or (auto_at and at_ts <= row["valid_from"]))
             ):
                 raise ValueError("valid_to cannot predate valid_from")
             if row is not None:

@@ -6,9 +6,52 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from engraphis.core import engine as core_engine
 from engraphis.core import store as core_store
 from engraphis.core.engine import FactSpec, MemoryEngine
 from engraphis.core.interfaces import MemoryType, Scope
+
+_T0 = 2000.0
+_TICK = 0.015625
+
+
+class _SteppedClock:
+    """Deterministic coarse wall clock: frozen at ``_T0`` and advancing one OS tick every
+    ``sleeps_per_tick`` calls to ``time.sleep`` (each sleep also advances ``time.monotonic``)."""
+
+    def __init__(self, sleeps_per_tick: int) -> None:
+        self.sleeps_per_tick = sleeps_per_tick
+        self.sleeps: list = []
+        self.mono = 0.0
+        self.sleep_in_transaction: list = []
+        self.conn = None
+
+    def now(self) -> float:
+        return _T0 + _TICK * (len(self.sleeps) // self.sleeps_per_tick)
+
+    def sleep(self, dt: float) -> None:
+        self.sleeps.append(dt)
+        self.mono += dt
+        if self.conn is not None:
+            self.sleep_in_transaction.append(bool(self.conn.in_transaction))
+
+
+@pytest.fixture
+def stepped_clock(monkeypatch):
+    """Factory installing the stepped coarse clock for the store, the engine and ``time``."""
+
+    def install(sleeps_per_tick: int = 2, conn=None) -> _SteppedClock:
+        clock = _SteppedClock(sleeps_per_tick)
+        clock.conn = conn
+        now = clock.now  # one stable object: the seam checks `now_ts is _DEFAULT_NOW_TS`
+        monkeypatch.setattr(core_store, "now_ts", now)
+        monkeypatch.setattr(core_store, "_DEFAULT_NOW_TS", now, raising=False)
+        monkeypatch.setattr(core_engine, "now_ts", now)
+        monkeypatch.setattr(time, "monotonic", lambda: clock.mono)
+        monkeypatch.setattr(time, "sleep", clock.sleep)
+        return clock
+
+    return install
 
 
 def test_next_wall_ts_after_advances_past_current_tick_without_exceeding_wall_clock():
@@ -315,7 +358,9 @@ def test_concurrent_superseding_writes_preserve_valid_non_empty_chain():
         eng.close()
 
 
-def test_promote_merge_explicit_close_and_stepped_clock_wiring(monkeypatch, tmp_path):
+def test_promote_merge_explicit_close_and_stepped_clock_wiring(
+    monkeypatch, tmp_path, stepped_clock
+):
     """Covers promote/merge/retire/explicit close_validity and stepped coarse clock on every OS."""
     eng = MemoryEngine.create(str(tmp_path / "clock.db"), embed_model="")
     try:
@@ -360,22 +405,7 @@ def test_promote_merge_explicit_close_and_stepped_clock_wiring(monkeypatch, tmp_
         assert explicit_closed is not None and explicit_closed.valid_to == merged_rec.valid_from
 
         # Deterministic stepped coarse clock proves supersession wiring on Linux/macOS too.
-        clock_state = {"t": 2000.0, "mono": 0.0}
-        step_sleeps: list[float] = []
-
-        def _coarse_now() -> float:
-            return clock_state["t"]
-
-        def _step_sleep(dt: float) -> None:
-            step_sleeps.append(dt)
-            clock_state["mono"] += dt
-            if len(step_sleeps) >= 2:
-                clock_state["t"] = 2000.015625
-
-        monkeypatch.setattr(core_store, "now_ts", _coarse_now)
-        monkeypatch.setattr(core_store, "_DEFAULT_NOW_TS", _coarse_now)
-        monkeypatch.setattr(time, "monotonic", lambda: clock_state["mono"])
-        monkeypatch.setattr(time, "sleep", _step_sleep)
+        step_sleeps = stepped_clock(sleeps_per_tick=2).sleeps
 
         first = eng.remember_with_resolution(
             "Primary queue is SQS.",
@@ -432,5 +462,208 @@ def test_promote_merge_explicit_close_and_stepped_clock_wiring(monkeypatch, tmp_
         ).fetchone()
         assert closed_mem is not None and closed_mem.valid_to is not None
         assert edge_row is not None and edge_row["valid_to"] == closed_mem.valid_to
+    finally:
+        eng.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# Deterministic stepped-clock coverage. Every test below freezes the wall clock at ``_T0`` so
+# same-tick collisions are guaranteed; without the coarse-tick wait each one either persists an
+# empty ``[T, T)`` interval or fails closed.
+# ---------------------------------------------------------------------------------------------
+
+def _new_engine(tmp_path):
+    eng = MemoryEngine.create(str(tmp_path / "stepped.db"), embed_model="")
+    wid = eng.store.get_or_create_workspace("acme")
+    rid = eng.store.get_or_create_repo(wid, "api")
+    return eng, wid, rid
+
+
+def _remember(eng, wid, rid, content, **kw):
+    return eng.remember_with_resolution(
+        content, workspace_id=wid, repo_id=rid, scope=Scope.REPO,
+        mtype=MemoryType.SEMANTIC, **kw,
+    )
+
+
+def _assert_closed_one_tick_later(eng, memory_id):
+    rec = eng.store.get_memory(memory_id)
+    assert rec is not None and rec.valid_from is not None and rec.valid_to is not None
+    assert rec.valid_to > rec.valid_from
+    assert rec.valid_from == _T0 and rec.valid_to == _T0 + _TICK
+    return rec
+
+
+def test_stepped_close_validity_prewait_runs_outside_the_write_transaction(
+    tmp_path, stepped_clock
+):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=3, conn=eng.store.conn)
+        mem = _remember(eng, wid, rid, "Deploys run on Tuesdays.")
+        assert eng.store.get_memory(mem["id"]).valid_from == _T0
+        eng.store.close_validity(mem["id"], reason="retired")
+        assert len(clock.sleeps) == 3
+        # Standalone auto close waits for the next tick BEFORE taking BEGIN IMMEDIATE.
+        assert clock.sleep_in_transaction == [False, False, False]
+        _assert_closed_one_tick_later(eng, mem["id"])
+    finally:
+        eng.close()
+
+
+def test_stepped_close_validity_advances_inside_an_owned_transaction(tmp_path, stepped_clock):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=2, conn=eng.store.conn)
+        mem = _remember(eng, wid, rid, "Backups run nightly.")
+        eng.store.conn.execute("BEGIN IMMEDIATE")
+        try:
+            eng.store.close_validity(mem["id"], reason="retired", commit=False)
+            eng.store.conn.commit()
+        except BaseException:
+            eng.store.conn.rollback()
+            raise
+        assert len(clock.sleeps) == 2
+        assert all(clock.sleep_in_transaction)  # bounded wait happened inside the transaction
+        rec = _assert_closed_one_tick_later(eng, mem["id"])
+        assert rec.valid_to_recorded_at == rec.valid_to
+    finally:
+        eng.close()
+
+
+def test_auto_close_never_persists_empty_interval_on_frozen_clock(tmp_path, monkeypatch):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        monkeypatch.setattr(core_store, "now_ts", lambda: 500.0)
+        monkeypatch.setattr(core_engine, "now_ts", lambda: 500.0)
+        mem = _remember(eng, wid, rid, "Cache TTL is 60s.")
+        with pytest.raises(ValueError, match="valid_to cannot predate valid_from"):
+            eng.store.close_validity(mem["id"], reason="retired")
+        rec = eng.store.get_memory(mem["id"])
+        assert rec is not None and rec.valid_from == 500.0 and rec.valid_to is None
+    finally:
+        eng.close()
+
+
+def test_stepped_correct_advances_past_same_tick_predecessor(tmp_path, stepped_clock):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=2)
+        mem = _remember(eng, wid, rid, "Retry cap is 3 attempts.")
+        new = eng.correct(mem["id"], "Retry cap is 5 attempts.", reason="fix")
+        assert len(clock.sleeps) >= 2
+        _assert_closed_one_tick_later(eng, mem["id"])
+        assert eng.store.get_memory(new["id"]).valid_from == _T0 + _TICK
+    finally:
+        eng.close()
+
+
+def test_stepped_promote_advances_past_same_tick_predecessor(tmp_path, stepped_clock):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        sid = eng.store.start_session(wid, repo_id=rid)
+        clock = stepped_clock(sleeps_per_tick=2)
+        mem = eng.remember_with_resolution(
+            "Session note: use full jitter.", workspace_id=wid, repo_id=rid,
+            session_id=sid, scope=Scope.SESSION, mtype=MemoryType.SEMANTIC,
+        )
+        promoted = eng.promote(mem["id"], Scope.REPO, reason="durable")
+        assert len(clock.sleeps) >= 2
+        _assert_closed_one_tick_later(eng, mem["id"])
+        assert eng.store.get_memory(promoted["id"]).valid_from >= _T0
+    finally:
+        eng.close()
+
+
+def test_stepped_merge_advances_past_same_tick_sources(tmp_path, stepped_clock):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=2)
+        a = _remember(eng, wid, rid, "Cache layer is Redis.")
+        b = _remember(eng, wid, rid, "Queue layer is NATS.")
+        merged = eng.merge([a["id"], b["id"]], "Infra: Redis cache and NATS queue.", reason="m")
+        assert len(clock.sleeps) >= 2
+        for src in (a["id"], b["id"]):
+            _assert_closed_one_tick_later(eng, src)
+        assert eng.store.get_memory(merged["id"]).valid_from == _T0 + _TICK
+    finally:
+        eng.close()
+
+
+_WORDS = [
+    "alpha", "bravo", "cobalt", "delta", "ember", "falcon", "garnet", "harbor", "iris",
+    "juniper", "krypton", "lumen", "meteor", "nimbus", "onyx", "prism", "quartz", "raven",
+]
+
+
+def _pairs(n: int) -> list:
+    """``n`` independent subject keys, each written then superseded inside one batch.
+
+    Every superseded fact starts on the frozen tick, so each pair needs exactly one tick wait.
+    """
+    specs = []
+    for i in range(n):
+        for verb in ("starts", "stops"):
+            specs.append(
+                FactSpec(
+                    content=f"The {_WORDS[i]} service {verb} at {i}{_WORDS[-1 - i]} o'clock.",
+                    mtype=MemoryType.SEMANTIC,
+                    subject_key=f"svc.{_WORDS[i]}",
+                    claim_kind="decision",
+                )
+            )
+    return specs
+
+
+def test_stepped_remember_many_waits_per_item_within_the_batch_budget(tmp_path, stepped_clock):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=40)  # ~40 ms per tick, 12 waits fit in 0.5 s
+        results = eng.remember_many(_pairs(3), workspace_id=wid, repo_id=rid, scope=Scope.REPO)
+        assert [r["op"] for r in results] == ["add", "invalidate"] * 3
+        assert len(clock.sleeps) == 3 * 40  # one 40 ms tick wait per superseding write
+        rows = eng.store.conn.execute(
+            "SELECT valid_from, valid_to FROM memories WHERE workspace_id=?", (wid,)
+        ).fetchall()
+        assert len(rows) == 6
+        assert all(r["valid_to"] is None or r["valid_to"] > r["valid_from"] for r in rows)
+    finally:
+        eng.close()
+
+
+def test_stepped_remember_many_budget_charges_only_wait_time(tmp_path, stepped_clock):
+    """Slow per-item work (simulated 0.2 s) must not drain the 0.5 s wait budget."""
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=40)
+        real_add = eng.store.add_memory
+
+        def slow_add(*args, **kwargs):
+            clock.mono += 0.2
+            return real_add(*args, **kwargs)
+
+        eng.store.add_memory = slow_add  # type: ignore[method-assign]
+        results = eng.remember_many(_pairs(10), workspace_id=wid, repo_id=rid, scope=Scope.REPO)
+        assert [r["op"] for r in results] == ["add", "invalidate"] * 10
+        # 10 waits of 40 ms fit the 0.5 s budget; the 2 s of slow work is not charged to it.
+        assert len(clock.sleeps) == 10 * 40
+    finally:
+        eng.close()
+
+
+def test_stepped_remember_many_exhausted_budget_fails_closed_and_rolls_back(
+    tmp_path, stepped_clock
+):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=40)
+        with pytest.raises(ValueError, match="valid_to cannot predate valid_from"):
+            eng.remember_many(_pairs(15), workspace_id=wid, repo_id=rid, scope=Scope.REPO)
+        # 12 full 40 ms waits plus the remaining ~20 ms, then the 13th write fails closed.
+        assert 12 * 40 < len(clock.sleeps) < 13 * 40
+        count = eng.store.conn.execute(
+            "SELECT COUNT(*) AS n FROM memories WHERE workspace_id=?", (wid,)
+        ).fetchone()["n"]
+        assert count == 0  # the whole batch rolled back
     finally:
         eng.close()
