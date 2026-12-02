@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -207,26 +209,53 @@ def test_audit_repo_isolates_inherited_git_env_and_invalid_paths(
     assert bad_prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
 
 
+def _init_repo_with_commit(repo: Path, subject: str) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init")
+    _git(repo, "config", "user.name", "Coding-Dev-Tools")
+    _git(repo, "config", "user.email", "274649000+Coding-Dev-Tools@users.noreply.github.com")
+    (repo / "README.md").write_text("# Sample\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", subject)
+
+
 def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monkeypatch) -> None:
-    repo = tmp_path / "evil-repo"
-    repo.mkdir()
-    marker = tmp_path / "executed.txt"
-    names = ("git.exe", "git.cmd", "git.bat", "git")
-    for name in names:
-        planted = repo / name
-        planted.write_text(f"echo pwned > {marker}\n", encoding="utf-8")
-        planted.chmod(0o755)
     real = audit._resolve_git(tmp_path / "elsewhere")
+    if real is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    repo = tmp_path / "evil-repo"
+    _init_repo_with_commit(repo, "fix: rotate the staging signing key")
+    marker = tmp_path / "executed.txt"
+    if os.name == "nt":
+        # Real PE images: if Windows' cwd-first search picked one, git output would be lost.
+        for name in ("git.exe", "git.com"):
+            shutil.copyfile(sys.executable, repo / name)
+        for name in ("git.cmd", "git.bat"):
+            (repo / name).write_text(f"@echo pwned> \"{marker}\"\r\n", encoding="utf-8")
+    else:
+        planted = repo / "git"
+        planted.write_text(f"#!/bin/sh\necho pwned > '{marker}'\nexit 1\n", encoding="utf-8")
+        planted.chmod(0o755)
     monkeypatch.chdir(repo)
     path_entries = ["", ".", str(repo), os.environ.get("PATH", "")]
     monkeypatch.setenv("PATH", os.pathsep.join(path_entries))
     resolved = audit._resolve_git(repo)
-    assert resolved is None or Path(resolved).parent.resolve() != repo.resolve()
-    assert resolved == real or resolved is None or os.path.isabs(resolved)
-    prompt, subject = audit.build_diagnostic_prompt(repo)
-    assert subject is None
-    assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
+    assert resolved is not None
+    assert Path(resolved).resolve() == Path(real).resolve()
+    _prompt, subject = audit.build_diagnostic_prompt(repo)
+    assert subject == "fix: rotate the staging signing key"  # the real git ran
     assert not marker.exists()
+
+
+def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None:
+    if audit._resolve_git(tmp_path / "elsewhere") is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    repo = tmp_path / "sample-repo"
+    _init_repo_with_commit(repo, "feat: add retry budget to the sync worker")
+    sub = repo / "src" / "pkg"
+    sub.mkdir(parents=True)
+    _prompt, subject = audit.build_diagnostic_prompt(sub)
+    assert subject == "feat: add retry budget to the sync worker"
 
 
 def test_resolve_git_none_without_absolute_path_entries(monkeypatch, tmp_path: Path) -> None:

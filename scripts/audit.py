@@ -170,7 +170,8 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_ASKPASS"] = ""
-    env["GIT_CEILING_DIRECTORIES"] = str(target.parent)
+    # No GIT_CEILING_DIRECTORIES: `--repo` may name a subdirectory of a repository, and
+    # git's upward discovery from a path the user chose exposes nothing new.
     git = _resolve_git(target)
     if git is None:
         print("engraphis-audit: git not found on an absolute PATH entry; using generic prompt.",

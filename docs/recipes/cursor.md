@@ -31,7 +31,11 @@ Paste the full env block printed by `engraphis-init` (`ENGRAPHIS_DB_PATH`, plus 
 
 Save this as `.cursor/rules/engraphis.mdc` (the legacy `.cursorrules` file is deprecated):
 
-```text
+```markdown
+---
+description: Engraphis memory discipline
+alwaysApply: true
+---
 At the start of a task, call engraphis_session and engraphis_recall_context for this repo before proposing architectural changes. When a design constraint changes, record the updated decision with engraphis_remember and explain what it supersedes. Never invent decision history when recall abstains.
 ```
 
