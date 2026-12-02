@@ -374,7 +374,12 @@ class JevDecisionBackend:
         self, query: str, evidence_text: str, *, allow_remote: bool = False,
         data_classification: str = "internal", timeout_s: Optional[float] = None,
     ) -> AdvisoryDecisionResult:
-        """Return visible support status; this never participates in grounded recall."""
+        """Return visible support status; it never admits evidence below the support floor.
+
+        Grounded recall uses a decision only to accept or reject ``cited_prose``
+        synthesis built from already-admitted citations, and (with diagnostics) to report
+        borderline-support telemetry. The deterministic abstain gate stays authoritative.
+        """
         if (not isinstance(query, str) or not query.strip()
                 or not isinstance(evidence_text, str) or not evidence_text.strip()):
             return AdvisoryDecisionResult("fallback", fallback_reason="invalid_input")
@@ -455,8 +460,12 @@ class JevDecisionBackend:
         mtype_val = str(getattr(mtype, "value", mtype) or "").strip().lower()
         if not isinstance(content, str) or not content.strip() or not isinstance(title, str) or mtype_val not in _RETENTION_MTYPES:
             return AdvisoryDecisionResult("fallback", fallback_reason="invalid_input")
-        clean_title = re.sub(r"^(MEMORY TYPE|TITLE|CONTENT):", r"[\1]:", " ".join(title.split()))[:512]
-        clean_content = re.sub(r"(?m)^(MEMORY TYPE|TITLE|CONTENT):", r"[\1]:", content)
+        from engraphis.backends.jev_transport import neutralize_retention_markers
+
+        # Cloud rejects a field delimiter after any newline form (LF, CR, CRLF); the title
+        # is collapsed to one line, so only its start can carry a marker.
+        clean_title = neutralize_retention_markers(" ".join(title.split()))[:512]
+        clean_content = neutralize_retention_markers(content)
         state = f"MEMORY TYPE: {mtype_val}\nTITLE: {clean_title}\nCONTENT: {clean_content}"
         questions = (
             DecisionQuestion("retention_class", "Classify this candidate agent memory for long-term retention.",

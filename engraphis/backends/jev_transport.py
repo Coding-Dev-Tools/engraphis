@@ -40,6 +40,29 @@ _PURPOSES = {
     "classify_retention",
     "custom",
 }
+MAX_MANAGED_STATE_CHARS = 16_000
+SELECT_QUERY_ROUTE_PROMPT = (
+    "Which deterministic alternate route should receive the highest retrieval priority?"
+)
+# Field delimiters Cloud rejects at the start of any line (``^``, CRLF, CR or LF), so a
+# field cannot forge another field. Clients neutralize them before building state.
+_ROUTE_MARKER_RE = re.compile(r"\n\nroute_(\d+): ")
+_ROUTE_SPOOF_RE = re.compile(r"(?:^|\r\n|\r|\n)(?:route_\d+:|ORIGINAL QUERY:)")
+_RETENTION_SPOOF_RE = re.compile(r"(?:^|\r\n|\r|\n)(?:MEMORY TYPE|TITLE|CONTENT):")
+_ROUTE_FIELD_RE = re.compile(r"(^|\r\n|\r|\n)(route_\d+|ORIGINAL QUERY):")
+_RETENTION_FIELD_RE = re.compile(r"(^|\r\n|\r|\n)(MEMORY TYPE|TITLE|CONTENT):")
+
+
+def neutralize_route_markers(text: str) -> str:
+    """Bracket route/query delimiters that start any line (``route_1:`` -> ``[route_1]:``)."""
+    return _ROUTE_FIELD_RE.sub(r"\1[\2]:", text)
+
+
+def neutralize_retention_markers(text: str) -> str:
+    """Bracket retention field delimiters that start any line (``TITLE:`` -> ``[TITLE]:``)."""
+    return _RETENTION_FIELD_RE.sub(r"\1[\2]:", text)
+
+
 _CLOUD_HTTP_ERROR_CODES = {
     "jev_rolling_allowance_exhausted": "allowance_exhausted",
     "jev_provider_protection_limit": "provider_protection_limit",
@@ -293,6 +316,9 @@ def _validate_managed_context(
     checks do not establish the provenance or truth of supplied plaintext.
     """
     if purpose == "select_query_route":
+        # Mirror Cloud's SelectQueryRoute schema exactly (engraphis-cloud#171): markers
+        # appear once each, in order; no field may start a line with a marker after any
+        # newline form; routes are distinct; and every bound holds before any request.
         if len(questions) != 1:
             raise DecisionClientError("invalid_request")
         q = questions[0]
@@ -300,32 +326,30 @@ def _validate_managed_context(
         expected_options = tuple(f"route_{index}" for index in range(1, route_count + 1))
         if (
             q.id != "route"
-            or q.prompt != "Which deterministic alternate route should receive the highest retrieval priority?"
+            or q.prompt != SELECT_QUERY_ROUTE_PROMPT
             or q.kind != "choice"
             or not 2 <= route_count <= 4
             or tuple(q.options) != expected_options
         ):
             raise DecisionClientError("invalid_request")
-        if not state.startswith("ORIGINAL QUERY:\n"):
+        prefix = "ORIGINAL QUERY:\n"
+        if not state.startswith(prefix) or len(state) > MAX_MANAGED_STATE_CHARS:
             raise DecisionClientError("invalid_request")
-        for index in range(1, route_count + 1):
-            if state.count(f"\n\nroute_{index}: ") != 1:
-                raise DecisionClientError("invalid_request")
-        remaining = state[len("ORIGINAL QUERY:\n"):]
-        query_text, remaining = remaining.split("\n\nroute_1: ", 1)
-        if not query_text.strip() or len(query_text) > 4096:
+        tail = state[len(prefix):]
+        if _ROUTE_MARKER_RE.findall(tail) != [str(i) for i in range(1, route_count + 1)]:
             raise DecisionClientError("invalid_request")
+        query_text, tail = tail.split("\n\nroute_1: ", 1)
         route_texts = []
         for index in range(2, route_count + 1):
-            marker = f"\n\nroute_{index}: "
-            if marker not in remaining:
-                raise DecisionClientError("invalid_request")
-            route_text, remaining = remaining.split(marker, 1)
+            route_text, tail = tail.split(f"\n\nroute_{index}: ", 1)
             route_texts.append(route_text)
-        route_texts.append(remaining)
-        if any(re.search(r"(?:^|\r?\n)route_\d+:\s*", part) for part in (query_text, *route_texts)):
-            raise DecisionClientError("invalid_request")
-        if any(not value.strip() or len(value) > 1024 for value in route_texts):
+        route_texts.append(tail)
+        if (
+            not query_text.strip() or len(query_text) > 4096
+            or any(not value.strip() or len(value) > 1024 for value in route_texts)
+            or len({value.strip() for value in route_texts}) != len(route_texts)
+            or any(_ROUTE_SPOOF_RE.search(part) for part in (query_text, *route_texts))
+        ):
             raise DecisionClientError("invalid_request")
         return
 
@@ -399,14 +423,11 @@ def _validate_managed_context(
         if (
             mtype not in {"working", "episodic", "semantic", "procedural"}
             or len(title) > 512
-            or re.search(r"[\r\n]", title)
-            or any(
-                re.search(r"(?:^|\r?\n)(?:MEMORY TYPE|TITLE|CONTENT):", part)
-                for part in (title, content)
-            )
+            or "\n" in title or "\r" in title
+            or _RETENTION_SPOOF_RE.search(title) or _RETENTION_SPOOF_RE.search(content)
         ):
             raise DecisionClientError("invalid_request")
-        fields = [(content, 16000)]
+        fields = [(state, MAX_MANAGED_STATE_CHARS), (content, MAX_MANAGED_STATE_CHARS)]
     if actual != expected or any(not value.strip() or len(value) > limit for value, limit in fields):
         raise DecisionClientError("invalid_request")
 
