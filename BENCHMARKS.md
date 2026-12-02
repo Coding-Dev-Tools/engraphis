@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-allowance-denial-20261129.json`](docs/benchmark-evidence/offline-fixtures-allowance-denial-20261129.json) artifact. Its
+[`offline-fixtures-managed-llm-messaging-20261202.json`](docs/benchmark-evidence/offline-fixtures-managed-llm-messaging-20261202.json) artifact. Its
 SHA-256 is
-`3eddd14608c8d7b4e363f666be67436765b1064400822e1d61ba85b9ab1f77c6`, also recorded in the
+`202e885af8f21454a0271d04e03dd9fc67ec58bf22ee1cc08a8f43790ec1d6b6`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`a4ae95a0c564f13b9c027c9d62550b2ec656746bc8d5f6669ce13e8e924e467e`. The artifact defines
+`acd08df6dd9a774c6c7e2f411f0c91acc74d6e3ae9bdce57628e934bdf6ace4c`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -134,7 +134,7 @@ retrieval-quality improvement. It does not qualify browser behavior, hosted serv
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-allowance-denial-20261129.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-managed-llm-messaging-20261202.json
 ```
 
 The earlier release-review predecessors,
@@ -207,13 +207,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-allowance-denial-20261129.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-managed-llm-messaging-20261202.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-allowance-denial-20261129.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-managed-llm-messaging-20261202.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).
