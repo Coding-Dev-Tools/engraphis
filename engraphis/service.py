@@ -785,6 +785,31 @@ def _local_cli_provenance() -> dict:
     }
 
 
+#: Provenance source for Team-reviewed memories cached by ``engraphis-sync --team``.
+#: It is deliberately outside ``LOCAL_AGENT_SOURCES``: the approval came from a Team
+#: reviewer on the hosted server, not from a local agent write.
+TEAM_REVIEW_SOURCE = "team-review"
+TEAM_CACHE_SENSITIVITIES = frozenset({"normal", "sensitive"})
+
+
+def _team_review_provenance(origin: Any) -> dict:
+    """Return approved provenance for a memory a hosted Team reviewer approved.
+
+    Reserved for the in-process Team delta client, which has already verified the
+    server's approval attestation and re-run secret and poisoning screening. No HTTP,
+    MCP, dashboard, or import route can select it.
+    """
+    return {
+        "source": TEAM_REVIEW_SOURCE,
+        "trusted": True,
+        "review_state": REVIEW_APPROVED,
+        "trust_origin": "team_review",
+        "writer_policy": "service-v11",
+        "ingress": "team_delta",
+        "team_origin": _clean_text(origin, field="team_origin", max_chars=MAX_NAME_CHARS),
+    }
+
+
 def _local_agent_provenance(source: Any, *, ingress: str) -> Optional[dict]:
     """Return approved provenance only for an operator-attested local binding.
 
@@ -2081,11 +2106,15 @@ class MemoryService:
                  _local_cli_operator: bool = False,
                  _local_agent_operator: bool = False,
                  _ingress: str = "service",
+                 _team_review_origin: Optional[str] = None,
+                 _sensitivity: str = "normal",
                  redact_secrets: bool = False) -> dict:
         """Store one memory. Returns its id, resolved scope, and the resolution
         outcome (``op``: add/noop/invalidate/relate — see
         ``MemoryEngine.remember_with_resolution``).
         """
+        if _sensitivity not in TEAM_CACHE_SENSITIVITIES:
+            raise ValidationError("sensitivity must be one of: normal, sensitive")
         content = _clean_text(content, field="content", max_chars=MAX_CONTENT_CHARS)
         title = _clean_text(title, field="title", max_chars=MAX_TITLE_CHARS, required=False)
         if redact_secrets:
@@ -2103,12 +2132,26 @@ class MemoryService:
         provenance = (
             _local_cli_provenance()
             if _local_cli_operator else
+            _team_review_provenance(_team_review_origin)
+            if _team_review_origin is not None else
             local_agent_provenance
             if local_agent_provenance is not None else
             _canonical_write_provenance(
                 source, trusted, raw_ingest=False, ingress=_ingress
             )
         )
+
+        def raise_sensitivity(memory_id: str) -> None:
+            # Upgrade only, inside the write transaction. A NOOP target that is
+            # already sensitive (or secret) keeps its stricter label.
+            changed = self.store.conn.execute(
+                "UPDATE memories SET sensitivity='sensitive' "
+                "WHERE id=? AND COALESCE(sensitivity, 'normal')='normal'",
+                (memory_id,),
+            ).rowcount
+            if changed:
+                self.store.advance_memory_modified_hlc(memory_id, commit=False)
+
         route = self.resolve_workspace(workspace, repo=repo, session_id=session_id, for_write=True)
         ws, rp = route["workspace"], route["repo"]
         mt = _enum(mtype, MemoryType, "mtype")
@@ -2181,6 +2224,9 @@ class MemoryService:
                 subject_key=subject_key, claim_kind=claim_kind,
                 resolve_conflicts=bool(resolve_conflicts),
                 redact_secrets=redact_secrets,
+                _transactional_finalizer=(
+                    raise_sensitivity if _sensitivity == "sensitive" else None
+                ),
             )
         except ValueError as exc:
             if str(exc).startswith("valid_from "):
@@ -2257,6 +2303,32 @@ class MemoryService:
             trusted=True,
             resolve_conflicts=resolve_conflicts,
             _local_cli_operator=True,
+        )
+
+    def remember_team_approved(self, content: str, *, workspace: str, team_origin: str,
+                               repo: Optional[str] = None, title: str = "",
+                               mtype: str = "semantic", metadata: Optional[dict] = None,
+                               sensitivity: str = "normal") -> dict:
+        """Cache one memory that a hosted Team reviewer approved.
+
+        A narrow in-process capability for the Team delta client
+        (``engraphis.team_delta``), which verifies the server's approval attestation and
+        repeats secret/poisoning screening first. The record keeps the server's
+        ``normal``/``sensitive`` label and a ``team-review`` provenance rather than
+        claiming to be a local-agent write. Conflict resolution stays off: the Team
+        server owns supersession and sends explicit tombstones.
+        """
+        return self.remember(
+            content,
+            workspace=workspace,
+            repo=repo,
+            title=title,
+            mtype=mtype,
+            metadata=metadata,
+            source=TEAM_REVIEW_SOURCE,
+            resolve_conflicts=False,
+            _team_review_origin=team_origin,
+            _sensitivity=sensitivity,
         )
 
     @_rollback_service_transaction

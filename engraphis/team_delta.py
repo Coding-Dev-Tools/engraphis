@@ -9,12 +9,16 @@ Security invariants:
 - HTTP opener disables proxies (``ProxyHandler({})``) and refuses all 3xx redirects so
   bearer credentials never leave the bound origin.
 - Pulled items undergo client-side ``reject_secrets`` and ``assess_untrusted_payload``
-  defense-in-depth before local caching.
+  defense-in-depth before local caching, keep the server's ``normal``/``sensitive`` label
+  (an item without a valid label is blocked, never defaulted), and are written with
+  ``team-review`` provenance rather than a local-agent claim.
 - ``unapprove`` and ``erase`` tombstones purge local rows and vector entries via
   ``secure_erase_memory(_defer_maintenance=True)`` (never exporting peer tombstones).
 - ``push_team_proposals`` fails closed on ``personal`` or unreadable workspace visibility,
   excludes ``session``/``user``/quarantined/already-synced memories, and runs per-item
-  ``reject_secrets`` before sending a single byte over HTTP.
+  ``reject_secrets`` before sending a single byte over HTTP. The server accepts or refuses
+  a batch as a whole, so a refused batch is bisected until the single offending item is
+  found, recorded, and skipped until its content changes.
 """
 from __future__ import annotations
 
@@ -26,10 +30,10 @@ import re
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote, urlsplit
 
-from engraphis.config import RETIRED_RELAY_URLS
 from engraphis.core.poisoning import assess_untrusted_payload, inspection_eligible, prompt_eligible
 from engraphis.core.secrets import SecretDetectedError, reject_secrets
 from engraphis.hosted_client import (
@@ -45,22 +49,57 @@ MAX_PROPOSE_BATCH_ITEMS = 50
 MAX_PROPOSE_BATCH_BYTES = 900_000
 MAX_TRACKED_PROPOSALS = 5_000
 MAX_CURSOR_CHARS = 512
+#: Server ``ProposeMemory.repo`` limit. Longer repo names are skipped, never truncated:
+#: a truncated name would file the proposal under a different repo.
+MAX_PROPOSE_REPO_CHARS = 128
+#: Serialized size of ``{"confirmed_shared_hosting":true,"memories":[]}``.
+_PROPOSE_WRAPPER_BYTES = len(b'{"confirmed_shared_hosting":true,"memories":[]}')
+#: Batch-level refusals the server returns for invalid, oversized or secret-bearing input.
+_BISECT_STATUSES = frozenset({400, 413, 422})
 _ALLOWED_MTYPES = frozenset({"semantic", "episodic", "working", "procedural"})
 _ALLOWED_PUSH_SCOPES = frozenset({"workspace", "repo", "project", "global"})
 _ALLOWED_PUSH_SENSITIVITIES = frozenset({"normal", "sensitive"})
+_SENSITIVITY_RANK = {"normal": 0, "sensitive": 1}
 _WORKSPACE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_RETIRED_ORIGINS = frozenset(
-    urlsplit(u.strip()).scheme.lower() + "://" + (urlsplit(u.strip()).hostname or "").lower()
-    + f":{urlsplit(u.strip()).port or (443 if urlsplit(u.strip()).scheme.lower() == 'https' else 80)}"
-    for u in RETIRED_RELAY_URLS
+
+#: The canonical hosted Team edge. Cloud-session access tokens are sent only to this
+#: origin unless ``ENGRAPHIS_TEAM_TOKEN_ORIGIN`` explicitly binds another one.
+DEFAULT_TEAM_URL = "https://team.engraphis.com"
+#: Team hosts that must never receive a Team credential. This is deliberately not
+#: ``engraphis.config.RETIRED_RELAY_URLS``: ``team.engraphis.com`` is a retired *relay*
+#: host but the live Team edge. Only the pre-custom-domain Railway origin is retired.
+RETIRED_TEAM_URLS = frozenset({"https://engraphis-production.up.railway.app"})
+
+
+def _plain_origin(url: str) -> str:
+    parts = urlsplit(url.strip())
+    scheme = parts.scheme.lower()
+    port = parts.port or (443 if scheme == "https" else 80)
+    return f"{scheme}://{(parts.hostname or '').lower()}:{port}"
+
+
+_RETIRED_ORIGINS = frozenset(_plain_origin(u) for u in RETIRED_TEAM_URLS)
+_UNSUPPORTED_SERVER_MESSAGE = (
+    "Team server does not support delta sync yet (HTTP 404); "
+    "the Team runtime must be upgraded before engraphis-sync --team can run"
 )
 
 TeamTransportFn = Callable[[str, Mapping[str, Any], Mapping[str, str], float], dict[str, Any]]
+TeamTokenProvider = Callable[[], str]
 
 
 class TeamDeltaError(RuntimeError):
-    """Raised when a Team delta sync or proposal operation fails."""
+    """Raised when a Team delta sync or proposal operation fails.
+
+    ``status`` carries the HTTP status of a server refusal (``None`` for transport or
+    client-side errors) and ``detail`` the server's bounded ``detail`` text.
+    """
+
+    def __init__(self, message: str, *, status: Optional[int] = None, detail: str = "") -> None:
+        super().__init__(message)
+        self.status = status
+        self.detail = detail
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -132,6 +171,37 @@ def proposed_state_key(workspace: str, repo: Optional[str], origin: str) -> str:
     return f"team_delta_proposed:{_scope_hash(workspace, repo, origin)}"
 
 
+def rejected_state_key(workspace: str, repo: Optional[str], origin: str) -> str:
+    return f"team_delta_rejected:{_scope_hash(workspace, repo, origin)}"
+
+
+def _proposal_digest(content: str, *, title: str, mtype: str, repo: Optional[str],
+                     sensitivity: str) -> str:
+    """Digest of what one proposal sends; a label upgrade re-proposes the row."""
+    base = _content_hash(content, title=title, mtype=mtype, repo=repo)
+    return hashlib.sha256(f"{base}\0{sensitivity}".encode("utf-8")).hexdigest()
+
+
+def _prune_proposal_state(
+    entries: dict[str, str], *, active_ids: set[str], eligible_ids: set[str], cap: int,
+) -> None:
+    """Bound ``{local_id: digest}`` proposal state without forgetting eligible rows.
+
+    Entries for rows that are no longer active are always dropped. Entries for rows that
+    are still eligible are never evicted, even above ``cap``: forgetting one would
+    re-propose that row on every run. Above ``cap``, entries for active but currently
+    ineligible rows (quarantined, excluded by the source filter, ...) go first.
+    """
+    for local_id in [k for k in entries if k not in active_ids]:
+        del entries[local_id]
+    if len(entries) <= cap:
+        return
+    for local_id in [k for k in entries if k not in eligible_ids]:
+        del entries[local_id]
+        if len(entries) <= cap:
+            return
+
+
 def _content_hash(content: str, title: str = "", mtype: str = "semantic", repo: Optional[str] = None) -> str:
     payload = json.dumps(
         {"content": content, "title": title, "mtype": mtype, "repo": repo or ""},
@@ -199,10 +269,14 @@ def _default_http_post(
             if err_body:
                 parsed_err = json.loads(err_body)
                 if isinstance(parsed_err, dict) and parsed_err.get("detail"):
-                    detail = f": {str(parsed_err['detail'])[:200]}"
+                    detail = _CONTROL_RE.sub("", str(parsed_err["detail"]))[:200]
         except Exception:
             pass
-        raise TeamDeltaError(f"team API rejected request (HTTP {exc.code}){detail}") from None
+        raise TeamDeltaError(
+            f"team API rejected request (HTTP {exc.code})" + (f": {detail}" if detail else ""),
+            status=exc.code,
+            detail=detail,
+        ) from None
     except urllib.error.URLError as exc:
         raise TeamDeltaError(f"team API request failed: {exc.reason}") from None
     except http.client.HTTPException as exc:
@@ -239,7 +313,8 @@ def _existing_team_memories(
     from engraphis.core.store import _loads
 
     sql = (
-        "SELECT m.id, m.metadata, m.valid_to, m.expired_at, r.name AS repo_name "
+        "SELECT m.id, m.metadata, m.valid_to, m.expired_at, m.sensitivity, "
+        "r.name AS repo_name "
         "FROM memories m "
         "LEFT JOIN repos r ON r.id = m.repo_id "
         "WHERE m.workspace_id = ?"
@@ -263,10 +338,60 @@ def _existing_team_memories(
                     "local_id": str(row["id"]),
                     "repo": row["repo_name"],
                     "content_hash": str(meta.get("team_content_hash") or ""),
+                    "sensitivity": str(row["sensitivity"] or "normal"),
                     "active": row["valid_to"] is None and row["expired_at"] is None,
                 }
             )
     return by_team_id
+
+
+def _raise_cached_sensitivity(service: Any, local_id: str) -> bool:
+    """Upgrade one cached Team row from ``normal`` to ``sensitive`` (never downgrade)."""
+    with service.store.write_transaction():
+        changed = service.store.conn.execute(
+            "UPDATE memories SET sensitivity='sensitive' "
+            "WHERE id=? AND COALESCE(sensitivity, 'normal')='normal'",
+            (local_id,),
+        ).rowcount
+        if changed:
+            service.store.advance_memory_modified_hlc(local_id, commit=False)
+    return bool(changed)
+
+
+class _TeamCaller:
+    """POST to one Team origin with a bearer that may be refreshed once on HTTP 401."""
+
+    def __init__(
+        self,
+        post_fn: TeamTransportFn,
+        bearer: str,
+        refresh_bearer: Optional[TeamTokenProvider],
+        timeout: float,
+    ) -> None:
+        self._post = post_fn
+        self._bearer = bearer
+        self._refresh = refresh_bearer
+        self._refreshed = False
+        self._timeout = timeout
+
+    def __call__(self, endpoint: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        while True:
+            try:
+                return self._post(
+                    endpoint, payload, {"Authorization": f"Bearer {self._bearer}"}, self._timeout,
+                )
+            except TeamDeltaError as exc:
+                if exc.status == 401 and self._refresh is not None and not self._refreshed:
+                    # Cloud-session access tokens expire after minutes; one refresh per
+                    # run covers that without looping on a credential the server refuses.
+                    self._refreshed = True
+                    self._bearer = _validated_bearer(self._refresh())
+                    continue
+                if exc.status == 404 and exc.detail != "workspace is unavailable":
+                    raise TeamDeltaError(
+                        _UNSUPPORTED_SERVER_MESSAGE, status=404, detail=exc.detail
+                    ) from None
+                raise
 
 
 def _purge_local_cache_entry(service: Any, local_id: str) -> bool:
@@ -364,8 +489,13 @@ def pull_team_delta(
     dry_run: bool = False,
     timeout: float = DEFAULT_CONNECT_TIMEOUT_SECONDS,
     transport: Optional[TeamTransportFn] = None,
+    refresh_bearer: Optional[TeamTokenProvider] = None,
 ) -> dict[str, Any]:
-    """Pull approved Team memories incrementally and apply permanent Team tombstones locally."""
+    """Pull approved Team memories incrementally and apply permanent Team tombstones locally.
+
+    ``refresh_bearer`` (optional) returns a fresh bearer; it is called at most once, after
+    the server answers HTTP 401, so short-lived cloud-session tokens survive a long run.
+    """
     ws_name, base_url, origin, auth_value = _resolve_sync_target(workspace, team_url, bearer)
     allowed_ws = getattr(service, "allowed_workspaces", None)
     if allowed_ws is not None and ws_name not in allowed_ws:
@@ -385,9 +515,8 @@ def pull_team_delta(
     raw_seq = saved.get("tombstone_since", 0)
     tombstone_since = raw_seq if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq >= 0 else 0
 
-    post_fn = transport or _default_http_post
+    call = _TeamCaller(transport or _default_http_post, auth_value, refresh_bearer, timeout)
     endpoint = f"{base_url}/v1/team/workspaces/{quote(ws_name, safe='')}/delta"
-    headers = {"Authorization": f"Bearer {auth_value}"}
 
     existing_all = (
         _existing_team_memories(service, ws_id, include_retired=True, origin=origin)
@@ -420,7 +549,7 @@ def pull_team_delta(
         }
         if repo:
             req_payload["repo"] = repo
-        resp = post_fn(endpoint, req_payload, headers, timeout)
+        resp = call(endpoint, req_payload)
         pages_fetched += 1
 
         items = resp.get("items")
@@ -452,6 +581,12 @@ def pull_team_delta(
             if raw_item.get("review_state") != "approved" or raw_item.get("prompt_eligible") is not True:
                 blocked_items += 1
                 continue
+            # The label is part of the attestation. A missing or unknown label is never
+            # read as "normal": that would silently downgrade a sensitive memory.
+            sensitivity = raw_item.get("sensitivity")
+            if not isinstance(sensitivity, str) or sensitivity not in _ALLOWED_PUSH_SENSITIVITIES:
+                blocked_items += 1
+                continue
             team_id = str(raw_item.get("id") or "").strip()
             content = _CONTROL_RE.sub("", str(raw_item.get("content") or "")).strip()
             title = _CONTROL_RE.sub("", str(raw_item.get("title") or "")).strip()
@@ -462,9 +597,10 @@ def pull_team_delta(
             if repo and raw_item_repo and raw_item_repo != repo:
                 blocked_items += 1
                 continue
-            # Keep workspace-wide items (repo=None) workspace-wide. Coercing them to the
-            # caller's --repo hashes a repo into the content digest, so alternating
-            # --repo api / --repo web syncs rewrite a new copy and retire the other.
+            # A --repo pull returns that repo's items plus the workspace-wide ones
+            # (repo=None), which apply to every repo. Keep them workspace-wide: coercing
+            # them to the caller's --repo would hash a repo into the content digest, so
+            # alternating --repo api / --repo web syncs would rewrite and retire copies.
             item_repo = raw_item_repo
             if not team_id or not content:
                 blocked_items += 1
@@ -488,8 +624,20 @@ def pull_team_delta(
 
             digest = _content_hash(content, title=title, mtype=mtype, repo=item_repo)
             prior_entries = existing.get(team_id, [])
-            if prior_entries and any(e["content_hash"] == digest for e in prior_entries):
-                unchanged += 1
+            same_content = [e for e in prior_entries if e["content_hash"] == digest]
+            if same_content:
+                raised = False
+                if sensitivity == "sensitive":
+                    for entry in same_content:
+                        if entry.get("sensitivity") != "normal":
+                            continue
+                        if not dry_run and _raise_cached_sensitivity(service, entry["local_id"]):
+                            entry["sensitivity"] = "sensitive"
+                        raised = True
+                if raised:
+                    updated += 1
+                else:
+                    unchanged += 1
                 continue
 
             if dry_run:
@@ -497,7 +645,10 @@ def pull_team_delta(
                     updated += 1
                 else:
                     added += 1
-                dry_entry = {"local_id": f"dry_{team_id}", "repo": item_repo, "content_hash": digest, "active": True}
+                dry_entry = {
+                    "local_id": f"dry_{team_id}", "repo": item_repo, "content_hash": digest,
+                    "sensitivity": sensitivity, "active": True,
+                }
                 existing[team_id] = [dry_entry]
                 existing_all.setdefault(team_id, []).append(dry_entry)
                 continue
@@ -505,14 +656,14 @@ def pull_team_delta(
             # Write the validated revision FIRST, then retire superseded prior local copies.
             is_update = bool(prior_entries)
             try:
-                stored = service.remember(
+                stored = service.remember_team_approved(
                     content,
                     title=title,
                     mtype=mtype,
                     workspace=ws_name,
                     repo=item_repo,
-                    source="agent",
-                    resolve_conflicts=False,
+                    team_origin=origin,
+                    sensitivity=sensitivity,
                     metadata={
                         "capture_mode": "team_delta_sync",
                         "team_memory_id": team_id,
@@ -546,6 +697,7 @@ def pull_team_delta(
                 "local_id": new_local_id,
                 "repo": item_repo,
                 "content_hash": digest,
+                "sensitivity": sensitivity,
                 "active": True,
             }
             existing[team_id] = [*unretired, new_entry]
@@ -724,6 +876,14 @@ def _check_workspace_shareable(service: Any, workspace_name: str) -> str:
     return str(row["id"])
 
 
+@dataclass
+class _Proposal:
+    local_id: str
+    digest: str
+    payload: dict[str, Any]
+    size: int
+
+
 def push_team_proposals(
     service: Any,
     *,
@@ -736,8 +896,15 @@ def push_team_proposals(
     dry_run: bool = False,
     timeout: float = DEFAULT_CONNECT_TIMEOUT_SECONDS,
     transport: Optional[TeamTransportFn] = None,
+    refresh_bearer: Optional[TeamTokenProvider] = None,
 ) -> dict[str, Any]:
-    """Push eligible local candidate memories into the hosted Team review queue."""
+    """Push eligible local candidate memories into the hosted Team review queue.
+
+    The server stores a batch atomically or refuses all of it (HTTP 400/413/422). A
+    refused multi-item batch is bisected; a refused single item is recorded with its
+    content digest and skipped until that content changes, so one bad row never blocks
+    the rest of the queue. Any other failure stops the push with progress saved.
+    """
     from engraphis.core.store import _loads
 
     ws_name, base_url, origin, auth_value = _resolve_sync_target(workspace, team_url, bearer)
@@ -758,8 +925,7 @@ def push_team_proposals(
         "FROM memories m "
         "LEFT JOIN repos r ON r.id = m.repo_id "
         "WHERE m.workspace_id = ? "
-        "AND m.valid_to IS NULL AND m.expired_at IS NULL "
-        "AND LOWER(COALESCE(m.sensitivity, '')) IN ('normal', 'sensitive')"
+        "AND m.valid_to IS NULL AND m.expired_at IS NULL"
     ]
     params: list[object] = [ws_id]
     if repo:
@@ -769,19 +935,30 @@ def push_team_proposals(
     rows = service.store.conn.execute(" ".join(sql), params).fetchall()
 
     prop_key = proposed_state_key(ws_name, repo, origin)
-    proposed_map = _load_json_state(service.store, prop_key)
+    rej_key = rejected_state_key(ws_name, repo, origin)
     tracked: dict[str, str] = {
-        str(k): str(v) for k, v in proposed_map.items() if isinstance(k, str) and isinstance(v, str)
+        str(k): str(v)
+        for k, v in _load_json_state(service.store, prop_key).items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+    rejected: dict[str, str] = {
+        str(k): str(v)
+        for k, v in _load_json_state(service.store, rej_key).items()
+        if isinstance(k, str) and isinstance(v, str)
     }
 
-    candidates: list[tuple[str, str, dict[str, Any], int]] = []
+    candidates: list[_Proposal] = []
+    active_ids: set[str] = set()
+    eligible_ids: set[str] = set()
     skipped_already_proposed = 0
+    skipped_rejected = 0
     blocked_count = 0
     skipped_oversized = 0
     skipped_scope_or_quarantine = 0
 
     for row in rows:
         local_id = str(row["id"])
+        active_ids.add(local_id)
         scope_val = str(row["scope"] or "").strip().lower()
         sens_val = str(row["sensitivity"] or "").strip().lower()
         if scope_val not in _ALLOWED_PUSH_SCOPES or sens_val not in _ALLOWED_PUSH_SENSITIVITIES:
@@ -798,6 +975,10 @@ def push_team_proposals(
         if meta_sens and meta_sens not in _ALLOWED_PUSH_SENSITIVITIES:
             skipped_scope_or_quarantine += 1
             continue
+        # A legacy metadata label is honored when it is stricter than the column.
+        sensitivity = max(
+            (sens_val, meta_sens or "normal"), key=lambda label: _SENSITIVITY_RANK[label]
+        )
 
         if meta.get("team_memory_id") or meta.get("capture_mode") == "team_delta_sync":
             continue
@@ -822,11 +1003,6 @@ def push_team_proposals(
         if not content:
             continue
 
-        digest = _content_hash(content, title=title, mtype=mtype, repo=item_repo)
-        if tracked.get(local_id) == digest:
-            skipped_already_proposed += 1
-            continue
-
         fields = [("content", content)]
         if title:
             fields.append(("title", title))
@@ -845,73 +1021,100 @@ def push_team_proposals(
             "content": content,
             "title": title[:200],
             "mtype": mtype,
+            "sensitivity": sensitivity,
         }
         if item_repo:
-            item_payload["repo"] = item_repo[:128]
-        _PROPOSE_WRAPPER_BYTES = len(b'{"confirmed_shared_hosting":true,"memories":[]}')
+            item_payload["repo"] = item_repo
         encoded_size = len(json.dumps(item_payload, separators=(",", ":")).encode("utf-8"))
-        if encoded_size > (MAX_PROPOSE_BATCH_BYTES - _PROPOSE_WRAPPER_BYTES) or len(content) > 60_000:
+        if (
+            encoded_size > (MAX_PROPOSE_BATCH_BYTES - _PROPOSE_WRAPPER_BYTES)
+            or len(content) > 60_000
+            or (item_repo is not None and len(item_repo) > MAX_PROPOSE_REPO_CHARS)
+        ):
             skipped_oversized += 1
             continue
-        candidates.append((local_id, digest, item_payload, encoded_size))
 
-    _PROPOSE_WRAPPER_BYTES = len(b'{"confirmed_shared_hosting":true,"memories":[]}')
-    batches: list[list[tuple[str, str, dict[str, Any], int]]] = []
-    current_batch: list[tuple[str, str, dict[str, Any], int]] = []
+        eligible_ids.add(local_id)
+        digest = _proposal_digest(
+            content, title=title, mtype=mtype, repo=item_repo, sensitivity=sensitivity,
+        )
+        if tracked.get(local_id) == digest:
+            skipped_already_proposed += 1
+            continue
+        if rejected.get(local_id) == digest:
+            skipped_rejected += 1
+            continue
+        candidates.append(_Proposal(local_id, digest, item_payload, encoded_size))
+
+    batches: list[list[_Proposal]] = []
+    current_batch: list[_Proposal] = []
     current_bytes = _PROPOSE_WRAPPER_BYTES
     for cand in candidates:
-        cand_bytes = cand[3] + (1 if current_batch else 0)
+        cand_bytes = cand.size + (1 if current_batch else 0)
         if current_batch and (
             len(current_batch) >= max_batch or current_bytes + cand_bytes > MAX_PROPOSE_BATCH_BYTES
         ):
             batches.append(current_batch)
             current_batch = []
             current_bytes = _PROPOSE_WRAPPER_BYTES
-            cand_bytes = cand[3]
+            cand_bytes = cand.size
         current_batch.append(cand)
         current_bytes += cand_bytes
     if current_batch:
         batches.append(current_batch)
 
-    post_fn = transport or _default_http_post
+    call = _TeamCaller(transport or _default_http_post, auth_value, refresh_bearer, timeout)
     endpoint = f"{base_url}/v1/team/workspaces/{quote(ws_name, safe='')}/propose"
-    headers = {"Authorization": f"Bearer {auth_value}"}
+    counts = {"proposed": 0, "rejected": 0, "accepted_batches": 0, "requests": 0}
 
-    proposed_count = 0
-    failed_proposals = 0
-    batches_sent = 0
-    if not dry_run:
-        for batch in batches:
-            body = {
-                "confirmed_shared_hosting": True,
-                "memories": [item for _, _, item, _ in batch],
-            }
-            resp = post_fn(endpoint, body, headers, timeout)
-            batches_sent += 1
-            results = resp.get("results") if isinstance(resp, dict) else None
-            if isinstance(results, list) and len(results) == len(batch):
-                for (local_id, digest, _, _), item_res in zip(batch, results):
-                    is_failed = (
-                        not isinstance(item_res, dict)
-                        or bool(item_res.get("error"))
-                        or item_res.get("ok") is False
-                        or str(item_res.get("status") or "").lower()
-                        in {"error", "failed", "rejected"}
-                    )
-                    if is_failed:
-                        failed_proposals += 1
-                    else:
-                        tracked[local_id] = digest
-                        proposed_count += 1
-            else:
-                failed_proposals += len(batch)
-            if len(tracked) > MAX_TRACKED_PROPOSALS:
-                excess = len(tracked) - MAX_TRACKED_PROPOSALS
-                for old_key in list(tracked.keys())[:excess]:
-                    tracked.pop(old_key, None)
-            _save_json_state(service.store, prop_key, tracked)
+    def save_state() -> None:
+        _prune_proposal_state(
+            tracked, active_ids=active_ids, eligible_ids=eligible_ids, cap=MAX_TRACKED_PROPOSALS,
+        )
+        _prune_proposal_state(
+            rejected, active_ids=active_ids, eligible_ids=eligible_ids, cap=MAX_TRACKED_PROPOSALS,
+        )
+        _save_json_state(service.store, prop_key, tracked)
+        _save_json_state(service.store, rej_key, rejected)
+
+    def send(batch: list[_Proposal]) -> None:
+        body = {
+            "confirmed_shared_hosting": True,
+            "memories": [cand.payload for cand in batch],
+        }
+        counts["requests"] += 1
+        try:
+            resp = call(endpoint, body)
+        except TeamDeltaError as exc:
+            if exc.status not in _BISECT_STATUSES:
+                raise
+            if len(batch) > 1:
+                middle = len(batch) // 2
+                send(batch[:middle])
+                send(batch[middle:])
+                return
+            # The server named no item, so a single-item refusal is the only proof of
+            # which row is bad. Remember it at this exact content until it changes.
+            rejected[batch[0].local_id] = batch[0].digest
+            counts["rejected"] += 1
+            save_state()
+            return
+        results = resp.get("results") if isinstance(resp, dict) else None
+        if not isinstance(results, list) or len(results) != len(batch):
+            raise TeamDeltaError("team propose response did not return one result per memory")
+        for cand in batch:
+            tracked[cand.local_id] = cand.digest
+            rejected.pop(cand.local_id, None)
+        counts["proposed"] += len(batch)
+        counts["accepted_batches"] += 1
+        save_state()
+
+    if dry_run:
+        counts["proposed"] = len(candidates)
     else:
-        proposed_count = len(candidates)
+        for batch in batches:
+            send(batch)
+        save_state()
 
     return {
         "mode": "team_delta_propose",
@@ -920,10 +1123,12 @@ def push_team_proposals(
         "origin": origin,
         "source_filter": source_filter,
         "dry_run": dry_run,
-        "proposed_count": proposed_count,
-        "failed_proposals": failed_proposals,
-        "batches_sent": batches_sent,
+        "proposed_count": counts["proposed"],
+        "failed_proposals": counts["rejected"],
+        "batches_sent": counts["accepted_batches"],
+        "requests_sent": counts["requests"],
         "skipped_already_proposed": skipped_already_proposed,
+        "skipped_rejected": skipped_rejected,
         "blocked_count": blocked_count,
         "skipped_oversized": skipped_oversized,
         "skipped_scope_or_quarantine": skipped_scope_or_quarantine,

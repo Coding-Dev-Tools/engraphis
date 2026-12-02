@@ -274,33 +274,92 @@ def main(argv=None) -> int:
         service.close()
 
 
+def _team_session_token_provider(workspace: str):
+    """Return a callable minting a workspace-bound access token from the cloud session.
+
+    The Team runtime verifies the same issuer and audience as the control plane that
+    mints these tokens; they live minutes, so the caller refreshes once on HTTP 401.
+    """
+    from engraphis.cloud_session import CloudSessionError, access_for_workspace
+    from engraphis.team_delta import TeamDeltaError
+
+    def provide() -> str:
+        try:
+            token, _organization, _compute = access_for_workspace(
+                workspace, require_compute=False
+            )
+        except CloudSessionError as exc:
+            raise TeamDeltaError(
+                "no Team credential: set ENGRAPHIS_TEAM_TOKEN and "
+                "ENGRAPHIS_TEAM_TOKEN_ORIGIN, or connect this installation to "
+                f"Engraphis Cloud (engraphis-connect). {exc}"
+            ) from None
+        return token
+
+    return provide
+
+
+def _team_credentials(team_url: str, workspace: str):
+    """Resolve ``(bearer, refresh_provider)`` for a Team URL, or raise ``TeamDeltaError``.
+
+    ``ENGRAPHIS_TEAM_TOKEN`` is static and must be bound to the target origin by
+    ``ENGRAPHIS_TEAM_TOKEN_ORIGIN``. Without it, a cloud-session access token is used,
+    and only for the canonical Team edge or an origin the operator bound explicitly.
+    """
+    from engraphis.team_delta import (
+        DEFAULT_TEAM_URL,
+        TeamDeltaError,
+        _validated_bearer,
+        canonical_origin,
+        validate_team_origin_binding,
+    )
+
+    bound_origin = os.environ.get("ENGRAPHIS_TEAM_TOKEN_ORIGIN")
+    static_token = os.environ.get("ENGRAPHIS_TEAM_TOKEN", "").strip()
+    if static_token:
+        validate_team_origin_binding(team_url, bound_origin)
+        return _validated_bearer(static_token), None
+    if bound_origin and bound_origin.strip():
+        validate_team_origin_binding(team_url, bound_origin)
+    elif canonical_origin(team_url) != canonical_origin(DEFAULT_TEAM_URL):
+        raise TeamDeltaError(
+            "a custom Team URL needs ENGRAPHIS_TEAM_TOKEN_ORIGIN (and usually "
+            "ENGRAPHIS_TEAM_TOKEN); cloud-session credentials are only sent to "
+            f"{DEFAULT_TEAM_URL} unless that origin is bound explicitly"
+        )
+    provider = _team_session_token_provider(workspace)
+    return _validated_bearer(provider()), provider
+
+
+def _team_warnings(pull_report: dict) -> list[str]:
+    warnings = []
+    blocked = int(pull_report.get("blocked_items") or 0)
+    applied = sum(int(pull_report.get(key) or 0) for key in ("added", "updated", "unchanged"))
+    if blocked and not applied:
+        warnings.append(
+            f"warning: all {blocked} pulled Team item(s) were blocked locally "
+            "(missing approval or sensitivity attestation, repo mismatch, secret, or "
+            "poisoning signal); nothing was cached"
+        )
+    if pull_report.get("has_more"):
+        warnings.append(
+            "warning: more Team changes remain after this run; run engraphis-sync --team "
+            "again to continue from the saved cursor"
+        )
+    return warnings
+
+
 def _sync_team(args: argparse.Namespace) -> int:
     from engraphis.backends.sync_relay import sync_read_only
     from engraphis.team_delta import (
         TeamDeltaError,
-        _validated_bearer,
         pull_team_delta,
         push_team_proposals,
         resolve_team_url,
-        validate_team_origin_binding,
     )
 
     try:
         team_url = resolve_team_url(args.team)
-    except (TeamDeltaError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-
-    team_bearer = os.environ.get("ENGRAPHIS_TEAM_TOKEN", "").strip()
-    if not team_bearer:
-        print(
-            "error: --team requires ENGRAPHIS_TEAM_TOKEN and ENGRAPHIS_TEAM_TOKEN_ORIGIN",
-            file=sys.stderr,
-        )
-        return 2
-    try:
-        validate_team_origin_binding(team_url, os.environ.get("ENGRAPHIS_TEAM_TOKEN_ORIGIN"))
-        _validated_bearer(team_bearer)
     except (TeamDeltaError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -313,35 +372,58 @@ def _sync_team(args: argparse.Namespace) -> int:
         )
         return 2
 
-    service = _service(args.db)
     try:
-        pull_report = pull_team_delta(
-            service,
-            workspace=args.workspace,
-            team_url=team_url,
-            bearer=team_bearer,
-            repo=args.repo,
-            dry_run=args.dry_run,
-        )
-        propose_report = None
-        if args.propose:
-            propose_report = push_team_proposals(
+        team_bearer, refresh_bearer = _team_credentials(team_url, args.workspace)
+    except (TeamDeltaError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    service = _service(args.db)
+    propose_report = None
+    propose_error = None
+    try:
+        try:
+            pull_report = pull_team_delta(
                 service,
                 workspace=args.workspace,
                 team_url=team_url,
                 bearer=team_bearer,
                 repo=args.repo,
-                source_filter=args.propose_source,
                 dry_run=args.dry_run,
+                refresh_bearer=refresh_bearer,
             )
-    except (TeamDeltaError, ValueError) as exc:
-        print(f"error: team delta sync failed: {exc}", file=sys.stderr)
-        return 2
+        except (TeamDeltaError, ValueError) as exc:
+            print(f"error: team delta sync failed: {exc}", file=sys.stderr)
+            return 2
+        if args.propose:
+            try:
+                propose_report = push_team_proposals(
+                    service,
+                    workspace=args.workspace,
+                    team_url=team_url,
+                    bearer=team_bearer,
+                    repo=args.repo,
+                    source_filter=args.propose_source,
+                    dry_run=args.dry_run,
+                    refresh_bearer=refresh_bearer,
+                )
+            except (TeamDeltaError, ValueError) as exc:
+                propose_error = str(exc)
     finally:
         service.close()
 
-    combined = {"pull": pull_report, **({"propose": propose_report} if propose_report else {})}
+    # The pull already changed local state, so report it even when the push failed.
+    combined: dict = {"pull": pull_report}
+    if propose_report is not None:
+        combined["propose"] = propose_report
+    elif propose_error is not None:
+        combined["propose"] = {"mode": "team_delta_propose", "error": propose_error}
     print(json.dumps(combined, indent=2))
+    for warning in _team_warnings(pull_report):
+        print(warning, file=sys.stderr)
+    if propose_error is not None:
+        print(f"error: team proposal push failed: {propose_error}", file=sys.stderr)
+        return 2
     if pull_report.get("tombstone_errors", 0) > 0 or (
         propose_report is not None and propose_report.get("failed_proposals", 0) > 0
     ):

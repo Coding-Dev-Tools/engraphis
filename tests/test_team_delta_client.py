@@ -1,4 +1,4 @@
-"""Offline unit, adversarial security, and CLI tests for ``engraphis sync --team``."""
+"""Offline unit, adversarial security, and CLI tests for ``engraphis-sync --team``."""
 from __future__ import annotations
 
 import json
@@ -33,11 +33,14 @@ def _item(
     review_state: str = "approved",
     prompt_eligible: bool = True,
     ingested_at: float = 100.0,
+    sensitivity: str | None = "normal",
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": item_id, "content": content, "title": title, "mtype": mtype,
         "review_state": review_state, "prompt_eligible": prompt_eligible, "ingested_at": ingested_at,
     }
+    if sensitivity is not None:
+        out["sensitivity"] = sensitivity
     if repo is not None:
         out["repo"] = repo
     if source is not None:
@@ -330,21 +333,45 @@ def test_tombstone_retire_failure_preserves_watermark_for_retry(tmp_path, monkey
         svc.close()
 
 
-def test_propose_does_not_track_per_item_failed_results(tmp_path):
-    svc = _make_service(tmp_path, "prop_partial.db")
+def test_propose_bisects_refused_batches_and_skips_the_rejected_item_until_it_changes(tmp_path):
+    """The server refuses a whole batch; one bad row must not block the rest of the queue."""
+    svc = _make_service(tmp_path, "prop_bisect.db")
     try:
-        svc.remember("First durable engineering decision.", workspace="acme", scope="workspace")
-        svc.remember("Second durable engineering decision.", workspace="acme", scope="workspace")
-        calls: list[list[dict]] = []
+        for idx in range(5):
+            svc.remember(f"Durable engineering decision number {idx}.", workspace="acme", scope="workspace")
+        bad = svc.remember("Decision 2 that the server refuses.", workspace="acme", scope="workspace")
+        calls: list[list[str]] = []
 
-        def partial_transport(url, body, headers, timeout):
-            calls.append(body["memories"])
-            return {"results": [{"id": "m1", "ok": True}, {"error": "validation failed", "ok": False}]} if len(calls) == 1 else {"results": [{"id": "m2", "ok": True}]}
+        def refusing_transport(url, body, headers, timeout):
+            contents = [m["content"] for m in body["memories"]]
+            calls.append(contents)
+            if any("server refuses" in c for c in contents):
+                raise TeamDeltaError("team API rejected request (HTTP 400)", status=400)
+            return {"results": [{"id": f"m{i}", "op": "add"} for i in range(len(contents))]}
 
-        r1 = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_test", source_filter="all", transport=partial_transport)
-        assert r1["proposed_count"] == 1 and r1["failed_proposals"] == 1
-        r2 = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_test", source_filter="all", transport=partial_transport)
-        assert r2["proposed_count"] == 1 and r2["failed_proposals"] == 0 and len(calls[1]) == 1
+        r1 = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_test", source_filter="all", transport=refusing_transport)
+        assert (r1["proposed_count"], r1["failed_proposals"]) == (5, 1)
+        assert r1["requests_sent"] > 1 and calls[0] and len(calls[0]) == 6
+        assert [c for c in calls if len(c) == 1 and "server refuses" in c[0]]
+
+        # Unchanged rejected row is skipped without any request; accepted rows stay tracked.
+        calls.clear()
+        r2 = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_test", source_filter="all", transport=refusing_transport)
+        assert calls == [] and r2["skipped_rejected"] == 1 and r2["skipped_already_proposed"] == 5
+
+        # Correcting the rejected row changes its digest, so it is proposed again.
+        svc.correct(workspace="acme", memory_id=bad["id"], new_content="Decision 2, now acceptable.")
+        r3 = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_test", source_filter="all", transport=refusing_transport)
+        assert r3["proposed_count"] == 1 and r3["skipped_rejected"] == 0 and r3["failed_proposals"] == 0
+
+        # A non-batch refusal (for example 403) stops the push instead of bisecting.
+        svc.remember("Another decision after access was revoked.", workspace="acme", scope="workspace")
+
+        def forbidden(url, body, headers, timeout):
+            raise TeamDeltaError("team API rejected request (HTTP 403)", status=403)
+
+        with pytest.raises(TeamDeltaError, match="403"):
+            push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok_test", source_filter="all", transport=forbidden)
     finally:
         svc.close()
 
@@ -354,9 +381,13 @@ def test_transport_security_retired_hosts_erase_error_and_multipage_hold(tmp_pat
     import threading
     from engraphis.team_delta import _default_http_post, resolve_team_url
 
-    # 1. Retired hosts rejected; header-injection bearer rejected without echoing token.
+    # 1. Only genuinely retired Team hosts are rejected: team.engraphis.com is the live
+    #    Team edge (a retired *relay* host only). Header-injection bearers are rejected
+    #    without echoing the token.
+    monkeypatch.setattr("engraphis.hosted_client._validated_addresses", lambda host: ["93.184.216.34"])
+    assert resolve_team_url("https://team.engraphis.com") == "https://team.engraphis.com"
     with pytest.raises(TeamDeltaError, match="retired"):
-        resolve_team_url("https://team.engraphis.com")
+        resolve_team_url("https://engraphis-production.up.railway.app")
     with pytest.raises(TeamDeltaError, match="bearer") as exc_info:
         pull_team_delta(_make_service(tmp_path, "b.db"), workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok\r\nX-Inject: 1")
     assert "X-Inject" not in str(exc_info.value)
@@ -406,7 +437,7 @@ def test_transport_security_retired_hosts_erase_error_and_multipage_hold(tmp_pat
                 "workspace": "acme", "items": [{
                     "id": "mem_e1", "content": "Decision: keep erase failures fail-closed.",
                     "title": "Erase", "mtype": "semantic", "review_state": "approved",
-                    "prompt_eligible": True, "ingested_at": 10.0,
+                    "prompt_eligible": True, "ingested_at": 10.0, "sensitivity": "normal",
                 }], "tombstones": [], "next_cursor": "c1", "next_tombstone_sequence": 1, "has_more": False,
             },
         )
@@ -511,6 +542,296 @@ def test_pull_team_delta_enforces_allowed_workspaces_and_defers_workspace_creati
             pull_team_delta(
                 svc, workspace="fresh-ws", team_url="http://127.0.0.1:8700",
                 bearer="tok_valid_1234567890", transport=_fail_transport,
+            )
+    finally:
+        svc.close()
+
+
+def test_pull_keeps_server_sensitivity_and_team_review_provenance(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path, "sens_pull.db")
+    url = "http://127.0.0.1:8788"
+    try:
+        first = pull_team_delta(svc, workspace="acme", team_url=url, bearer="tok", transport=lambda u, p, h, t: _page([
+            _item("mem_s1", "Customer escalation contacts live in the on-call runbook.", "Escalation", sensitivity="sensitive"),
+            _item("mem_n1", "Decision: deploy the Team runtime behind the edge proxy.", "Edge"),
+            _item("mem_missing", "Item from an older server without a sensitivity label.", "Old", sensitivity=None),
+            _item("mem_bogus", "Item with an unknown sensitivity label.", "Bogus", sensitivity="public"),
+        ]))
+        assert (first["added"], first["blocked_items"]) == (2, 2)
+        rows = {
+            r["title"]: r for r in svc.store.conn.execute(
+                "SELECT title, sensitivity, provenance FROM memories"
+            ).fetchall()
+        }
+        assert set(rows) == {"Escalation", "Edge"}
+        assert rows["Escalation"]["sensitivity"] == "sensitive"
+        assert rows["Edge"]["sensitivity"] == "normal"
+        prov = json.loads(rows["Edge"]["provenance"])
+        assert prov["source"] == "team-review" and prov["trust_origin"] == "team_review"
+        assert prov["review_state"] == "approved"
+        hit = svc.recall("deploy the Team runtime behind the edge proxy", workspace="acme")
+        assert any("edge proxy" in m["content"] for m in hit["memories"])
+
+        # The same revision re-labelled sensitive upgrades the cached row in place;
+        # a later "normal" label never downgrades it.
+        upgraded = pull_team_delta(svc, workspace="acme", team_url=url, bearer="tok", transport=lambda u, p, h, t: _page([
+            _item("mem_n1", "Decision: deploy the Team runtime behind the edge proxy.", "Edge", sensitivity="sensitive"),
+        ], cursor="c2"))
+        assert (upgraded["updated"], upgraded["added"]) == (1, 0)
+        again = pull_team_delta(svc, workspace="acme", team_url=url, bearer="tok", transport=lambda u, p, h, t: _page([
+            _item("mem_n1", "Decision: deploy the Team runtime behind the edge proxy.", "Edge", sensitivity="normal"),
+        ], cursor="c3"))
+        assert again["unchanged"] == 1
+        sens = svc.store.conn.execute("SELECT sensitivity FROM memories WHERE title='Edge'").fetchall()
+        assert [r["sensitivity"] for r in sens] == ["sensitive"]
+    finally:
+        svc.close()
+
+
+def test_repo_pull_keeps_workspace_wide_items_and_blocks_other_repos(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path, "repo_pull.db")
+    sent: list[dict[str, Any]] = []
+
+    def transport(u, payload, h, t):
+        sent.append(dict(payload))
+        return _page([
+            _item("mem_api", "API rule: idempotency keys on every retry.", "API", repo="api"),
+            _item("mem_wide", "Workspace rule: money is stored in integer cents.", "Wide"),
+            _item("mem_web", "Web rule: keep CSP strict.", "Web", repo="web"),
+        ])
+
+    try:
+        res = pull_team_delta(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", repo="api", transport=transport)
+        assert sent[0]["repo"] == "api"
+        assert (res["added"], res["blocked_items"]) == (2, 1)
+        repos = {
+            r["title"]: r["name"] for r in svc.store.conn.execute(
+                "SELECT m.title, r.name FROM memories m LEFT JOIN repos r ON r.id = m.repo_id"
+            ).fetchall()
+        }
+        assert repos == {"API": "api", "Wide": None}
+    finally:
+        svc.close()
+
+
+def test_propose_sends_effective_sensitivity_and_skips_long_repo_names(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path, "sens_push.db")
+    sent: list[dict[str, Any]] = []
+
+    def transport(u, payload, h, t):
+        sent.extend(payload["memories"])
+        return {"results": [{"id": f"m{i}"} for i in range(len(payload["memories"]))]}
+
+    try:
+        svc.remember("Decision: one Team runtime per volume.", workspace="acme", scope="workspace")
+        marked = svc.remember("Escalation roster lives in the private runbook.", workspace="acme", scope="workspace")
+        svc.remember("Legacy row labelled sensitive only in metadata.", workspace="acme", scope="workspace", metadata={"sensitivity": "sensitive"})
+        svc.store.conn.execute("UPDATE memories SET sensitivity='sensitive' WHERE id=?", (marked["id"],))
+        svc.store.conn.commit()
+        svc.remember("Repo with an over-long name is skipped.", workspace="acme", repo="r" * 129)
+        report = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", source_filter="all", transport=transport)
+        labels = {m["content"]: m["sensitivity"] for m in sent}
+        assert labels == {
+            "Decision: one Team runtime per volume.": "normal",
+            "Escalation roster lives in the private runbook.": "sensitive",
+            "Legacy row labelled sensitive only in metadata.": "sensitive",
+        }
+        assert report["skipped_oversized"] == 1
+    finally:
+        svc.close()
+
+
+def test_tracked_proposals_never_evict_eligible_rows_and_prune_inactive(tmp_path, monkeypatch):
+    import engraphis.team_delta as team_delta
+    from engraphis.team_delta import proposed_state_key
+
+    monkeypatch.setattr(team_delta, "MAX_TRACKED_PROPOSALS", 2)
+    svc = _make_service(tmp_path, "evict.db")
+    sent: list[int] = []
+
+    def transport(u, payload, h, t):
+        sent.append(len(payload["memories"]))
+        return {"results": [{"id": "x"} for _ in payload["memories"]]}
+
+    try:
+        facts = [
+            "Billing webhooks run before seat entitlement updates.",
+            "Postgres migrations use lock_timeout of five seconds.",
+            "The relay never receives workspace decryption keys.",
+            "Railway roles run one replica each under the cost policy.",
+        ]
+        ids = [svc.remember(fact, workspace="acme", scope="workspace")["id"] for fact in facts]
+        assert len(set(ids)) == 4
+        first = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", source_filter="all", transport=transport)
+        assert first["proposed_count"] == 4
+        again = push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", source_filter="all", transport=transport)
+        assert again["proposed_count"] == 0 and again["skipped_already_proposed"] == 4 and sent == [4]
+
+        svc.retire(ids[0], workspace="acme")
+        svc.retire(ids[1], workspace="acme")
+        push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", source_filter="all", transport=transport)
+        key = proposed_state_key("acme", None, "http://127.0.0.1:8788")
+        tracked = json.loads(svc.store.get_sync_state(key))
+        assert set(tracked) == {ids[2], ids[3]}
+    finally:
+        svc.close()
+
+
+def test_401_refreshes_the_bearer_once_and_404_reports_unsupported_server(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path, "refresh.db")
+    seen: list[str] = []
+    refreshes: list[int] = []
+
+    def expiring(u, p, headers, t):
+        seen.append(headers["Authorization"])
+        if headers["Authorization"] == "Bearer stale_token":
+            raise TeamDeltaError("team API rejected request (HTTP 401)", status=401)
+        return _page([_item("mem_r1", "Decision: refresh short-lived Team tokens once.", "Refresh")])
+
+    def provider() -> str:
+        refreshes.append(1)
+        return "fresh_token"
+
+    try:
+        res = pull_team_delta(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="stale_token", transport=expiring, refresh_bearer=provider)
+        assert res["added"] == 1 and refreshes == [1]
+        assert seen == ["Bearer stale_token", "Bearer fresh_token"]
+
+        def always_401(u, p, h, t):
+            raise TeamDeltaError("team API rejected request (HTTP 401)", status=401)
+
+        with pytest.raises(TeamDeltaError, match="401"):
+            pull_team_delta(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="stale_token", transport=always_401, refresh_bearer=provider)
+        assert refreshes == [1, 1]
+
+        def old_server(u, p, h, t):
+            raise TeamDeltaError("team API rejected request (HTTP 404)", status=404, detail="unknown workspace operation")
+
+        with pytest.raises(TeamDeltaError, match="does not support delta sync yet"):
+            pull_team_delta(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", transport=old_server)
+        svc.remember("Decision queued for an old server.", workspace="acme", scope="workspace")
+        with pytest.raises(TeamDeltaError, match="does not support delta sync yet"):
+            push_team_proposals(svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok", source_filter="all", transport=old_server)
+    finally:
+        svc.close()
+
+
+def test_cli_uses_cloud_session_token_for_team_edge_and_reports_clearly(tmp_path, monkeypatch, capsys):
+    from engraphis.cloud_session import CloudSessionError
+    from engraphis.config import settings
+
+    monkeypatch.setattr(settings, "embed_model", "")
+    monkeypatch.delenv("ENGRAPHIS_TEAM_TOKEN", raising=False)
+    monkeypatch.delenv("ENGRAPHIS_TEAM_TOKEN_ORIGIN", raising=False)
+    monkeypatch.setattr("engraphis.hosted_client._validated_addresses", lambda host: ["93.184.216.34"])
+    db_file = str(tmp_path / "session.db")
+    minted: list[tuple[str, bool]] = []
+
+    def fake_access(workspace, *, require_compute=True, deadline=None):
+        minted.append((workspace, require_compute))
+        return f"session_token_{len(minted)}", "org_1", ""
+
+    monkeypatch.setattr("engraphis.cloud_session.access_for_workspace", fake_access)
+    auth_seen: list[str] = []
+
+    def edge(url, payload, headers, timeout):
+        auth_seen.append(headers["Authorization"])
+        if len(auth_seen) == 1:
+            raise TeamDeltaError("team API rejected request (HTTP 401)", status=401)
+        assert url.startswith("https://team.engraphis.com/v1/team/workspaces/acme/")
+        return _page([_item("mem_cli_s", "Decision: Team CLI defaults to the cloud session.", "Session")])
+
+    monkeypatch.setattr("engraphis.team_delta._default_http_post", edge)
+    assert sync_main(["--db", db_file, "--workspace", "acme", "--team", "https://team.engraphis.com"]) == 0
+    assert json.loads(capsys.readouterr().out)["pull"]["added"] == 1
+    assert minted == [("acme", False), ("acme", False)]
+    assert auth_seen == ["Bearer session_token_1", "Bearer session_token_2"]
+
+    # Session credentials are never sent to an unbound custom origin.
+    assert sync_main(["--db", db_file, "--workspace", "acme", "--team", "https://team.example.com"]) == 2
+    assert "ENGRAPHIS_TEAM_TOKEN_ORIGIN" in capsys.readouterr().err
+
+    # Neither a static token nor a connected session: one clear error, no traceback.
+    def not_connected(workspace, *, require_compute=True, deadline=None):
+        raise CloudSessionError("Connect this installation to Engraphis Cloud first.", status=401)
+
+    monkeypatch.setattr("engraphis.cloud_session.access_for_workspace", not_connected)
+    assert sync_main(["--db", db_file, "--workspace", "acme", "--team", "https://team.engraphis.com"]) == 2
+    err = capsys.readouterr().err
+    assert "no Team credential" in err and "ENGRAPHIS_TEAM_TOKEN" in err
+
+
+def test_cli_prints_pull_report_when_push_fails_and_warns(tmp_path, monkeypatch, capsys):
+    from engraphis.config import settings
+
+    monkeypatch.setattr(settings, "embed_model", "")
+    monkeypatch.setenv("ENGRAPHIS_TEAM_TOKEN", "tok_cli_ok")
+    monkeypatch.setenv("ENGRAPHIS_TEAM_TOKEN_ORIGIN", "http://127.0.0.1:8788")
+    db_file = str(tmp_path / "warn.db")
+    svc = MemoryService.create(db_file, embed_model=None)
+    try:
+        svc.remember("Local decision to propose to the Team queue.", workspace="acme", scope="workspace")
+    finally:
+        svc.close()
+
+    def transport(url, payload, headers, timeout):
+        if url.endswith("/propose"):
+            raise TeamDeltaError("team API rejected request (HTTP 503)", status=503)
+        return _page([_item("mem_blocked", "Item with no label.", "NoLabel", sensitivity=None)], has_more=False, cursor="cw")
+
+    monkeypatch.setattr("engraphis.team_delta._default_http_post", transport)
+    code = sync_main([
+        "--db", db_file, "--workspace", "acme", "--team", "http://127.0.0.1:8788",
+        "--propose", "--propose-source", "all",
+    ])
+    captured = capsys.readouterr()
+    assert code == 2
+    report = json.loads(captured.out)
+    assert report["pull"]["blocked_items"] == 1 and "503" in report["propose"]["error"]
+    assert "were blocked locally" in captured.err
+    assert "team proposal push failed" in captured.err
+
+
+def test_cli_warns_when_max_pages_stops_with_more_changes(tmp_path, monkeypatch, capsys):
+    import engraphis.team_delta as team_delta
+    from engraphis.config import settings
+
+    monkeypatch.setattr(settings, "embed_model", "")
+    monkeypatch.setenv("ENGRAPHIS_TEAM_TOKEN", "tok_cli_ok")
+    monkeypatch.setenv("ENGRAPHIS_TEAM_TOKEN_ORIGIN", "http://127.0.0.1:8788")
+    pages = iter(range(1, 1000))
+
+    def endless(url, payload, headers, timeout):
+        n = next(pages)
+        return _page([_item(f"mem_p{n}", f"Decision number {n} in a long backlog.", f"P{n}")], cursor=f"c{n}", has_more=True)
+
+    monkeypatch.setattr(team_delta, "_default_http_post", endless)
+    real_pull = team_delta.pull_team_delta
+    monkeypatch.setattr(team_delta, "pull_team_delta", lambda *a, **k: real_pull(*a, **{**k, "max_pages": 2}))
+    assert sync_main(["--db", str(tmp_path / "pages.db"), "--workspace", "acme", "--team", "http://127.0.0.1:8788"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["pull"]["has_more"] is True
+    assert "more Team changes remain" in captured.err
+
+
+def test_prune_proposal_state_evicts_only_ineligible_entries_over_cap(tmp_path: Path) -> None:
+    from engraphis.service import ValidationError
+    from engraphis.team_delta import _prune_proposal_state
+
+    entries = {"gone": "d0", "eligible_a": "d1", "eligible_b": "d2", "quarantined": "d3"}
+    _prune_proposal_state(
+        entries, active_ids={"eligible_a", "eligible_b", "quarantined"},
+        eligible_ids={"eligible_a", "eligible_b"}, cap=1,
+    )
+    # Inactive and ineligible entries go; eligible ones stay even above the cap.
+    assert entries == {"eligible_a": "d1", "eligible_b": "d2"}
+
+    svc = _make_service(tmp_path, "label_guard.db")
+    try:
+        with pytest.raises(ValidationError, match="sensitivity"):
+            svc.remember_team_approved(
+                "A secret label never enters the Team cache.", workspace="acme",
+                team_origin="http://127.0.0.1:8788", sensitivity="secret",
             )
     finally:
         svc.close()
