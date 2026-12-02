@@ -865,10 +865,40 @@
     }
   }
 
+  // A connect token binds this installation to one hosted organization, so Ledger redeems
+  // only a token the owner typed into this dialog; a link can never supply one (see
+  // scrubConnectTokensFromUrl). One exchange runs at a time: the token is single-use.
+  const CONNECT_TOKEN_LABEL = 'Connect with token';
+  let cloudConnectInFlight = false;
+
+  function licenseHasCloudSession(license = state.license) {
+    return Boolean(license && license.plan_source && license.plan_source !== 'local');
+  }
+
+  function syncConnectTokenButtons() {
+    all('[data-cloud-connect]').forEach(control => {
+      control.disabled = cloudConnectInFlight;
+      control.textContent = cloudConnectInFlight ? 'Connecting…' : CONNECT_TOKEN_LABEL;
+    });
+  }
+
+  function connectTokenButton() {
+    const control = button(CONNECT_TOKEN_LABEL, 'secondary-button', () => { void promptConnectToken(); });
+    control.dataset.cloudConnect = 'true';
+    control.disabled = cloudConnectInFlight;
+    if (cloudConnectInFlight) control.textContent = 'Connecting…';
+    return control;
+  }
+
   async function promptConnectToken() {
+    if (cloudConnectInFlight) return;
+    // Any configured session is replaced, including a lapsed or not-yet-confirmed one.
+    const replacing = licenseHasCloudSession() || licenseHasHostedAccess();
     const response = await dialogs.open({
-      title: 'Connect Engraphis Cloud',
-      message: 'Enter the connect token from your Engraphis Cloud account portal (starts with engr_ct_):',
+      title: replacing ? 'Replace the Engraphis Cloud connection?' : 'Connect Engraphis Cloud',
+      message: replacing
+        ? 'This installation is already connected to Engraphis Cloud. A new connect token replaces the current cloud session. Only use a token you generated in your own Engraphis Cloud account portal (starts with engr_ct_):'
+        : 'Enter the connect token from your Engraphis Cloud account portal (starts with engr_ct_):',
       fields: [{
         name: 'token',
         type: 'password',
@@ -877,10 +907,13 @@
         required: true,
         maxLength: 512,
       }],
-      confirmLabel: 'Connect',
+      confirmLabel: replacing ? 'Replace connection' : 'Connect',
+      danger: replacing,
     });
     const token = response && typeof response.token === 'string' ? response.token.trim() : '';
-    if (!token) return;
+    if (!token || cloudConnectInFlight) return;
+    cloudConnectInFlight = true;
+    syncConnectTokenButtons();
     try {
       const result = await api('/cloud/connect', {
         method: 'POST',
@@ -891,6 +924,9 @@
       }
     } catch (error) {
       showNotice(`Connect failed: ${error.message}`);
+    } finally {
+      cloudConnectInFlight = false;
+      syncConnectTokenButtons();
     }
   }
 
@@ -922,7 +958,7 @@
     if (live) {
       actions.append(button('Configure hosted policy', 'secondary-button', () => switchManageTab('automation')));
     } else {
-      actions.append(button('Connect with token', 'secondary-button', promptConnectToken));
+      actions.append(connectTokenButton());
     }
     target.append(node('p', 'automation-policy-note', detail), actions);
   }
@@ -6942,9 +6978,9 @@
         `${reason ? `${reason[0].toUpperCase()}${reason.slice(1)}, so hosted` : 'Hosted'} features are locked until billing is up to date. Local memories are unaffected.`);
     } else if (access === 'inactive') {
       callout('No hosted plan on this installation', 'The local memory engine is free and complete on its own. Cloud Sync, Analytics, Automation and Team administration run in Engraphis Cloud.');
-      if (typeof promptConnectToken === 'function') {
+      if (typeof connectTokenButton === 'function') {
         const actions = node('div', 'automation-policy-actions');
-        actions.append(button('Connect with token', 'secondary-button', promptConnectToken));
+        actions.append(connectTokenButton());
         target.append(actions);
       }
     }
@@ -7327,59 +7363,55 @@
 
   let bootPromise = null;
   let bootToken = '';
-  let pendingConnectToken = '';
   function boot() {
-    if (!bootPromise) bootPromise = runBoot(false).finally(() => { bootPromise = null; });
+    if (!bootPromise) bootPromise = runBoot().finally(() => { bootPromise = null; });
     return bootPromise;
   }
 
-  async function runBoot(authRetried = false) {
-    const isLocal = localDashboardUrl();
-    // Always scrub connect tokens from the URL fragment so they never linger in history
-    // or bookmarks, even off-loopback. Only capture them for local interactive confirmation.
-    const fragment = new URLSearchParams(location.hash.slice(1));
-    let fragmentScrubbed = false;
-    if (fragment.has('connect_token')) {
-      const rawConnect = (fragment.get('connect_token') || '').trim();
-      if (isLocal && rawConnect) pendingConnectToken = rawConnect;
-      fragment.delete('connect_token');
-      fragmentScrubbed = true;
-    }
-    if (fragment.has('token')) {
-      const tok = (fragment.get('token') || '').trim();
-      if (tok.startsWith('engr_ct_')) {
-        if (isLocal && !pendingConnectToken) pendingConnectToken = tok;
-        fragment.delete('token');
-        fragmentScrubbed = true;
-      } else if (isLocal) {
+  // A connect token in a link is never redeemed: a crafted local link could otherwise bind
+  // this installation to someone else's organization, and no dialog can show which one a
+  // token belongs to. Tokens are entered only through promptConnectToken. One that reaches
+  // the address bar anyway (fragment or query) is removed so it does not linger in history
+  // or bookmarks, on any host, and is otherwise ignored.
+  function scrubConnectTokensFromUrl() {
+    try {
+      const isConnectToken = value => String(value || '').trim().startsWith('engr_ct_');
+      const scrub = params => {
+        let changed = false;
+        if (params.has('connect_token')) {
+          params.delete('connect_token');
+          changed = true;
+        }
+        if (params.getAll('token').some(isConnectToken)) {
+          params.delete('token');
+          changed = true;
+        }
+        return changed;
+      };
+      const search = new URLSearchParams(location.search);
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      const searchChanged = scrub(search);
+      const fragmentChanged = scrub(fragment);
+      if (!searchChanged && !fragmentChanged) return;
+      const nextSearch = searchChanged ? (search.size ? '?' + search.toString() : '') : location.search;
+      const nextHash = fragmentChanged ? (fragment.size ? '#' + fragment.toString() : '') : location.hash;
+      history.replaceState(null, '', location.pathname + nextSearch + nextHash);
+    } catch (_) {}
+  }
+
+  async function runBoot() {
+    scrubConnectTokensFromUrl();
+    if (localDashboardUrl()) {
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      if (fragment.has('token')) {
         // Keep the one-shot credential for the exchange: this bookmark cleanup runs
         // before the first bootstrap request can authenticate with it.
-        bootToken = tok;
+        bootToken = fragment.get('token') || '';
         fragment.delete('token');
-        fragmentScrubbed = true;
+        history.replaceState(null, '', location.pathname + location.search
+          + (fragment.size ? '#' + fragment.toString() : ''));
       }
     }
-    if (fragmentScrubbed) {
-      history.replaceState(null, '', location.pathname + location.search
-        + (fragment.size ? '#' + fragment.toString() : ''));
-    }
-    // Never accept bearer connect tokens from query strings (HTTP GET / Referer / proxy log leak).
-    // If a user lands with a stale query param, scrub it from the address bar without authenticating it.
-    try {
-      const searchParams = new URLSearchParams(location.search);
-      let scrubbed = false;
-      if (searchParams.has('connect_token')) {
-        searchParams.delete('connect_token');
-        scrubbed = true;
-      }
-      if (searchParams.has('token') && (searchParams.get('token') || '').startsWith('engr_ct_')) {
-        searchParams.delete('token');
-        scrubbed = true;
-      }
-      if (scrubbed) {
-        history.replaceState(null, '', location.pathname + (searchParams.size ? '?' + searchParams.toString() : '') + location.hash);
-      }
-    } catch (_) {}
     byId('today-date').textContent = new Intl.DateTimeFormat(undefined, { dateStyle: 'long' }).format(new Date());
     let theme = 'slate';
     try {
@@ -7407,38 +7439,9 @@
       if (urlView === 'manage' && ['settings', 'sync', 'analytics', 'plans'].includes(requestedManageTab)) {
         switchManageTab(requestedManageTab);
       }
-      if (pendingConnectToken) {
-        const connectTok = pendingConnectToken;
-        pendingConnectToken = '';
-        const alreadyConnected = licenseHasHostedAccess();
-        const confirmed = await dialogs.confirm({
-          title: 'Connect this installation to Engraphis Cloud?',
-          message: alreadyConnected
-            ? 'This installation already has an active Engraphis Cloud connection. Continuing will replace the current cloud session with the token from this link. Only confirm if you opened this link from your own Engraphis Cloud account portal.'
-            : 'This link includes an Engraphis Cloud connect token. Confirm only if you opened this link from your own Engraphis Cloud account portal.',
-          confirmLabel: alreadyConnected ? 'Replace connection' : 'Connect',
-          danger: alreadyConnected,
-        });
-        if (confirmed) {
-          try {
-            const result = await api('/cloud/connect', {
-              method: 'POST',
-              body: { token: connectTok },
-            });
-            if (result && result.license) {
-              applyConnectedLicense(result.license);
-            }
-          } catch (error) {
-            showNotice(`Could not connect Engraphis Cloud: ${error.message}`);
-          }
-        }
-      }
     } catch (error) {
       if (error.status === 401 && error.code === 'local_browser_session_required'
-          && !authRetried && await authenticateBrowser(error)) {
-        if (pendingConnectToken) {
-          return runBoot(true);
-        }
+          && await authenticateBrowser(error)) {
         location.reload();
         return;
       }
@@ -8028,7 +8031,12 @@
     if (now - lastLicenseCheck < 10_000) return;
     lastLicenseCheck = now;
     try {
-      const license = await api('/license');
+      // GET /license re-serves persisted state; only the refresh route asks Engraphis Cloud
+      // again, so a trial or subscription started in the portal unlocks on return. The
+      // server throttles and backs that call off; this tab asks only while access is not live.
+      const license = licenseHasHostedAccess()
+        ? await api('/license')
+        : await api('/license/refresh', { method: 'POST' });
       if (!license) return;
       const prevAccess = licenseAccessState();
       const prevPlan = licensePlanKey();
