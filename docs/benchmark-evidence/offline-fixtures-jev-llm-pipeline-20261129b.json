@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "01d278e4b2e9250e197d29e2a058dccac5cae4c9c8b64e155d1bd6148de9490b",
+    "digest": "bf9e84e57e837acba4a775e3df5568cfc8d9fd3f46dfc7a1291bfa0741e488c3",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -160,7 +160,7 @@
       "engraphis/core/poisoning.py": "e91b6b23d2717680b3f25a7a540ba04e19e815e4ce4744bdb70da9bada21e031",
       "engraphis/core/query_planner.py": "249062d67392ab7c203cc71e9040e99bee91bf570604e90949149a93cb652120",
       "engraphis/core/read_snapshots.py": "be08e63a88bd38ed91d61b28657a65201c38994856db2798b209a73151dd202a",
-      "engraphis/core/recall.py": "85958d09c7458152f4220569a07372d1091dd25100bcd0266184ccfbffc2e9ec",
+      "engraphis/core/recall.py": "b884d793102ddb76e67a42c615e268e7d71478ae0483e8d7d30234645ad8d301",
       "engraphis/core/relocation.py": "86bbd292b374539b480dddc1a9ac19292fbc17ff9fa8e1fe6ff69c91ee7c8bb9",
       "engraphis/core/resolve.py": "f01a6f55e44320ab04b97e516342f20155668863b2fc4765305e066d87586524",
       "engraphis/core/retention_policy.py": "864c03bdb6e743cd0002c706de471e920f1fa1f1a9918ab343ef4c2042b47429",

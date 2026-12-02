@@ -96,12 +96,12 @@ interpretation and do not count as additional benchmark-quality gains.
 Every exact public aggregate retained below comes from the checked-in, public-safe
 [`offline-fixtures-jev-llm-pipeline-20261129b.json`](docs/benchmark-evidence/offline-fixtures-jev-llm-pipeline-20261129b.json) artifact. Its
 SHA-256 is
-`070504860046caa60b024ae96207affd9caf7709ff7ee643c604eba8fd4c5db0`, also recorded in the
+`eebe034f8dd8f60163b3fba1cdbb12511626bc7300795a00dd4f1605a6c255a4`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`01d278e4b2e9250e197d29e2a058dccac5cae4c9c8b64e155d1bd6148de9490b`. The artifact defines
+`bf9e84e57e837acba4a775e3df5568cfc8d9fd3f46dfc7a1291bfa0741e488c3`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 

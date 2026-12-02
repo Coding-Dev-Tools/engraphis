@@ -2748,9 +2748,12 @@ def _source_safety_metadata(record: MemoryRecord) -> dict:
     out = {}
     # A legacy row may carry the secret flag in metadata only; project the effective
     # label so both storage shapes fail closed at the remote boundary.
-    sensitivity = str(
-        getattr(record, "sensitivity", None) or metadata.get("sensitivity") or ""
-    ).strip().casefold()
+    rec_sens = str(getattr(record, "sensitivity", None) or "").strip().casefold()
+    meta_sens = str(metadata.get("sensitivity") or "").strip().casefold()
+    if rec_sens not in {"", "normal", "sensitive"} or meta_sens not in {"", "normal", "sensitive"}:
+        sensitivity = "secret"
+    else:
+        sensitivity = rec_sens or meta_sens
     if sensitivity:
         out["sensitivity"] = sensitivity
     trust = {}
