@@ -205,3 +205,35 @@ def test_audit_repo_isolates_inherited_git_env_and_invalid_paths(
     bad_prompt, bad_subject = audit.build_diagnostic_prompt(Path("bad\x00path"))
     assert bad_subject is None
     assert bad_prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
+
+
+def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "evil-repo"
+    repo.mkdir()
+    marker = tmp_path / "executed.txt"
+    names = ("git.exe", "git.cmd", "git.bat", "git")
+    for name in names:
+        planted = repo / name
+        planted.write_text(f"echo pwned > {marker}\n", encoding="utf-8")
+        planted.chmod(0o755)
+    real = audit._resolve_git(tmp_path / "elsewhere")
+    monkeypatch.chdir(repo)
+    path_entries = ["", ".", str(repo), os.environ.get("PATH", "")]
+    monkeypatch.setenv("PATH", os.pathsep.join(path_entries))
+    resolved = audit._resolve_git(repo)
+    assert resolved is None or Path(resolved).parent.resolve() != repo.resolve()
+    assert resolved == real or resolved is None or os.path.isabs(resolved)
+    prompt, subject = audit.build_diagnostic_prompt(repo)
+    assert subject is None
+    assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
+    assert not marker.exists()
+
+
+def test_resolve_git_none_without_absolute_path_entries(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative/bin"]))
+    assert audit._resolve_git(tmp_path) is None
+
+
+def test_sanitize_subject_strips_format_characters() -> None:
+    raw = "fix​: a‮token⁦ swap"
+    assert audit._sanitize_subject(raw) == "fix: atoken swap"

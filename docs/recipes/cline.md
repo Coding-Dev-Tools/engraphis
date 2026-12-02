@@ -12,7 +12,7 @@ engraphis-init --prefetch
 
 ## 2. Add to `cline_mcp_settings.json`
 
-Use the exact `ENGRAPHIS_DB_PATH` printed by `engraphis-init`:
+Paste the full env block printed by `engraphis-init` (`ENGRAPHIS_DB_PATH`, plus `ENGRAPHIS_DB_KEY_FILE` on encrypted installs):
 
 ```json
 {

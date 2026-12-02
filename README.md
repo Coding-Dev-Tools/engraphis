@@ -31,10 +31,11 @@ engraphis-init --prefetch
 claude mcp add engraphis -- engraphis-mcp
 ```
 
-Want a quick zero-config proof first? Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
+Want a quick zero-config proof first? `engraphis-audit` is new in the next release (after 1.7.14); until it is on PyPI, run it from GitHub. Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
 
 ```bash
-uvx --from engraphis engraphis-audit
+uvx --from engraphis engraphis-audit   # next release, after 1.7.14
+uvx --from git+https://github.com/Coding-Dev-Tools/engraphis engraphis-audit   # works today
 ```
 
 Or install persistently with `uv tool install "engraphis[mcp]"` or `pipx install "engraphis[mcp]"`.

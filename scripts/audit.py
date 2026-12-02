@@ -26,7 +26,9 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -102,6 +104,7 @@ DEFAULT_DIAGNOSTIC_PROMPT = (
 def _sanitize_subject(raw: str) -> str:
     """Strip terminal control/ANSI escapes, redact secrets, and normalize dashes."""
     cleaned = _ANSI_RE.sub("", raw)
+    cleaned = "".join(ch for ch in cleaned if unicodedata.category(ch) != "Cf")
     cleaned = _CTRL_RE.sub(" ", cleaned)
     cleaned = cleaned.replace("\u2014", "-").replace("\u2013", "-")
     cleaned = redact_secrets(cleaned)
@@ -111,6 +114,46 @@ def _sanitize_subject(raw: str) -> str:
 def _ascii_safe(text: str) -> str:
     """Ensure terminal output stays printable ASCII across Windows cp1252 and UTF-8."""
     return text.replace("\u2014", "-").replace("\u2013", "-").encode("ascii", errors="replace").decode("ascii")
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _resolve_git(target: Path) -> Optional[str]:
+    """Find git by walking absolute PATH entries only.
+
+    Never searches the current directory, relative PATH entries, or the audited repo, so a
+    planted git executable in a cloned repo cannot run (Windows CreateProcess cwd search).
+    """
+    is_windows = os.name == "nt"
+    if is_windows:
+        exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+        names = ["git" + e.lower() for e in exts if e.lower() in (".exe", ".com")] or ["git.exe"]
+    else:
+        names = ["git"]
+    try:
+        cwd = Path.cwd().resolve()
+    except OSError:
+        cwd = None
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        try:
+            folder = Path(entry).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if folder == cwd or _is_within(folder, target):
+            continue
+        for name in names:
+            candidate = folder / name
+            if candidate.is_file() and (is_windows or os.access(candidate, os.X_OK)):
+                return str(candidate)
+    return None
 
 
 def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
@@ -127,10 +170,16 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_ASKPASS"] = ""
+    env["GIT_CEILING_DIRECTORIES"] = str(target.parent)
+    git = _resolve_git(target)
+    if git is None:
+        print("engraphis-audit: git not found on an absolute PATH entry; using generic prompt.",
+              file=sys.stderr)
+        return None
     try:
         proc = subprocess.run(
             [
-                "git",
+                git,
                 "--no-pager",
                 "-c",
                 "protocol.allow=never",
@@ -161,6 +210,11 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0 or not proc.stdout:
+        print(
+            f"engraphis-audit: no commit subject from --repo {target} (not a git repository, "
+            "unreadable, or git refused it as unsafe); using generic prompt.",
+            file=sys.stderr,
+        )
         return None
     lines = [_sanitize_subject(raw_line) for raw_line in proc.stdout.splitlines()]
     for subject in lines:
