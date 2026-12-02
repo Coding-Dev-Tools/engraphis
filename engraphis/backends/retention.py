@@ -121,6 +121,13 @@ class JevRetentionSupervisor:
         if mtype == MemoryType.WORKING and len((content or "").strip()) < _TINY_WORKING_MAX_CHARS:
             return _preset_decision("ephemeral", "fast_path_transient_working")
 
+        sensitivity = str(meta.get("sensitivity") or "").strip().casefold()
+        if sensitivity not in {"", "normal", "sensitive"}:
+            return _preset_decision("normal", "jev_blocked_sensitivity")
+        provenance = meta.get("provenance")
+        if isinstance(provenance, dict) and provenance.get("trusted") is False:
+            return _preset_decision("normal", "jev_blocked_untrusted_provenance")
+
         backend = self.decision_backend
         if self.allow_remote and backend is not None and getattr(backend, "is_available", False):
             try:

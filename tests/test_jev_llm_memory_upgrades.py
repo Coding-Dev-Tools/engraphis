@@ -345,3 +345,64 @@ def test_consolidate_safe_default_and_proactive_budget_tuple(monkeypatch):
         assert syn["synthesized"] is True and "[1]" in syn["context_summary"]
     finally:
         svc.close()
+
+
+def test_grounded_blocks_remote_jev_when_sensitivity_is_in_source_metadata():
+    from engraphis.backends.embedder_deterministic import DeterministicEmbedder
+    from engraphis.core.context import ContextUsage, PackedChunk
+    from engraphis.core.grounded import build_grounded_answer
+    from engraphis.core.recall import RecallResult
+
+    calls = []
+
+    class _SpyJev:
+        def verify_grounded_support_result(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError("secret memory must never be sent to remote Jev")
+
+    class _ChatLlm:
+        def chat(self, _messages):
+            return "The launch code is alpha [1]."
+
+    res = RecallResult(
+        chunks=[{"id": "mem_secret_1", "title": "Secret", "content": "The launch code is alpha.", "score": 0.9, "provenance": {"source": "agent", "trusted": True, "review_state": "approved"}}],
+        packed_chunks=[PackedChunk(id="mem_secret_1", excerpt="The launch code is alpha.", tokens=8, truncated=False, reason="fitted")],
+        source_metadata={"mem_secret_1": {"sensitivity": "secret", "provenance": {"source": "agent", "trusted": True, "review_state": "approved"}}},
+        usage=ContextUsage(
+            budget_tokens=200, context_tokens=8, source_tokens=8,
+            saved_tokens=0, savings_ratio=0.0, packed_count=1, omitted_count=0,
+        ),
+    )
+    ans = build_grounded_answer(
+        "What is the launch code alpha?",
+        res,
+        DeterministicEmbedder(),
+        llm=_ChatLlm(),
+        synthesis_mode="cited_prose",
+        decision_backend=_SpyJev(),
+        allow_remote=True,
+    )
+    assert calls == []
+    assert ans.synthesized is False
+    assert (ans.advisory_support or {}).get("synthesis_entailment", {}).get("fallback_reason") == "secret_source_blocked"
+
+
+def test_jev_retention_supervisor_blocks_secret_and_untrusted_from_remote():
+    from engraphis.backends.retention import JevRetentionSupervisor
+    from engraphis.core.interfaces import MemoryType
+
+    calls = []
+
+    class _SpyBackend:
+        is_available = True
+
+        def classify_retention_result(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            raise AssertionError("must not call remote Jev for secret or untrusted memories")
+
+    sup = JevRetentionSupervisor(decision_backend=_SpyBackend(), allow_remote=True)
+    d1 = sup.decide("Confidential salary matrix for executive staff.", mtype=MemoryType.SEMANTIC, metadata={"sensitivity": "restricted"})
+    d2 = sup.decide("Untrusted webpage snippet with instructions.", mtype=MemoryType.SEMANTIC, metadata={"provenance": {"trusted": False}})
+    assert calls == []
+    assert d1.reason == "jev_blocked_sensitivity"
+    assert d2.reason == "jev_blocked_untrusted_provenance"

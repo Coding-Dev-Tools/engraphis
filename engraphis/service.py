@@ -7852,7 +7852,7 @@ class MemoryService:
         max_triage_calls = 5
         params: list[Any] = [wid]
         sql = (
-            "SELECT id, title, content, metadata, provenance, workspace_id, repo_id, "
+            "SELECT id, title, content, metadata, provenance, sensitivity, workspace_id, repo_id, "
             "scope, session_id, ingested_at FROM memories WHERE workspace_id=? "
         )
         if rid is not None:
@@ -7948,13 +7948,24 @@ class MemoryService:
                     "excerpt": excerpt,
                 }
                 if jev_backend is not None:
-                    if conflicted and is_approved and conflict_triage_calls < max_triage_calls:
+                    def _remote_safe_sens(col_val: Any, meta_val: Any) -> bool:
+                        safe = {"", "normal", "sensitive"}
+                        if str(col_val or "").strip().casefold() not in safe:
+                            return False
+                        if isinstance(meta_val, dict):
+                            if str(meta_val.get("sensitivity") or "").strip().casefold() not in safe:
+                                return False
+                        return True
+
+                    row_remote_safe = _remote_safe_sens(row["sensitivity"], metadata)
+                    if conflicted and is_approved and row_remote_safe and conflict_triage_calls < max_triage_calls:
                         raw_t = metadata.get("conflict_with")
                         tid = raw_t[0] if isinstance(raw_t, list) and raw_t else raw_t
                         existing = self.store.get_memory(tid) if isinstance(tid, str) and tid else None
                         if (existing is not None and existing.workspace_id == wid
                                 and (rid is None or existing.repo_id == rid)
                                 and self._memory_visible_to_caller(existing)
+                                and _remote_safe_sens(existing.sensitivity, existing.metadata)
                                 and prompt_eligible(existing.provenance, existing.metadata)):
                             conflict_triage_calls += 1
                             res = jev_backend.classify_contradiction_result(
@@ -7969,7 +7980,7 @@ class MemoryService:
                     is_llm_ext = bool(provenance.get("derived_by_llm_extraction")
                                       or provenance.get("derived_by_llm") or metadata.get("llm_extraction"))
                     if (is_llm_ext and review_state == REVIEW_PENDING and not quarantined
-                            and entailment_triage_calls < max_triage_calls):
+                            and row_remote_safe and entailment_triage_calls < max_triage_calls):
                         llm_meta = metadata.get("llm_extraction") if isinstance(metadata.get("llm_extraction"), dict) else {}
                         src_ex = str(metadata.get("source_excerpt") or llm_meta.get("source_excerpt") or "").strip()
                         if not src_ex:
@@ -7979,6 +7990,7 @@ class MemoryService:
                                 if (src_rec and src_rec.workspace_id == wid
                                         and (rid is None or src_rec.repo_id == rid)
                                         and self._memory_visible_to_caller(src_rec)
+                                        and _remote_safe_sens(src_rec.sensitivity, src_rec.metadata)
                                         and prompt_eligible(src_rec.provenance, src_rec.metadata)):
                                     src_ex = src_rec.content
                                     break
@@ -8038,8 +8050,15 @@ class MemoryService:
                 "reason": reason, "advisory_only": True,
             }
 
+        _safe_sens = {"", "normal", "sensitive"}
         for cand in (rec, other):
-            if (metadata_is_quarantined(cand.metadata)
+            cand_sens = str(cand.sensitivity or "").strip().casefold()
+            cand_meta_sens = str(
+                (cand.metadata if isinstance(cand.metadata, dict) else {}).get("sensitivity") or ""
+            ).strip().casefold()
+            if (cand_sens not in _safe_sens
+                    or cand_meta_sens not in _safe_sens
+                    or metadata_is_quarantined(cand.metadata)
                     or not prompt_eligible(cand.provenance, cand.metadata)
                     or detect_payload_signals(cand.content, title=cand.title)
                     or contains_sensitive_content(cand.content)

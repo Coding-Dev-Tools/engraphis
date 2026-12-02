@@ -6,7 +6,7 @@
     "python": "3.11.17",
     "vector_backend": "numpy"
   },
-  "generated_on": "2026-11-29",
+  "generated_on": "2026-12-02",
   "privacy": {
     "contains_answers": false,
     "contains_customer_data": false,
@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "24a46a6bb10c5ac7000bd40999dfe1a3ed09f5a0526b31879ec137ad069a4f2b",
+    "digest": "01d278e4b2e9250e197d29e2a058dccac5cae4c9c8b64e155d1bd6148de9490b",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -125,7 +125,7 @@
       "engraphis/backends/query_planner.py": "58ffe8e26745bd5969be76f0ae81ecdbfe09cf525b2e6d9ff4d69575c62c8f5c",
       "engraphis/backends/reranker.py": "747761d6cbfa421388974bcfd98d844f92391d80f4bf6a4feca00b0c7a6908ca",
       "engraphis/backends/resources.py": "47cc867c3aecc8bd95fa284bc5bb04715f3339c19a0a11512973ef6171c95944",
-      "engraphis/backends/retention.py": "9d9ebcaf4f90092071aaac7feb6db020998d56221a7aa81cbe2ce3508b9c427a",
+      "engraphis/backends/retention.py": "89fc8858c8431584bc3c30b09a23dc0c16c4a67525996eba1b8616969c182661",
       "engraphis/backends/sync_folder.py": "e4f70a92a17f6a365910670df041e6e3ca421d44ada2827917cd66b4dc067bfa",
       "engraphis/backends/sync_relay.py": "88a24af68641cfca42a4838ded05337dfe01e3364dcfd39ad81ed4a658433f2e",
       "engraphis/backends/vector_numpy.py": "485947bdc36c2890992ab4ca1484e29dba12a092639e6ed330b95a1457a953bd",
@@ -152,7 +152,7 @@
       "engraphis/core/graph_policy.py": "ec5b373d01adb2de87df31d9f543130018e9a73faaaed239a184f14a32646615",
       "engraphis/core/graph_scene.py": "b79c53e156b11102d64196ac5082c6549c13fe0cc57b9760d66872459a0f2110",
       "engraphis/core/graphrank.py": "1279a58396104d3f906bfd5ec75b32efedfefe52201467bf19d80be3517017a5",
-      "engraphis/core/grounded.py": "81d98089810972c273aefcc0d279f488c4c7b474403f3e18137206a99108fb11",
+      "engraphis/core/grounded.py": "b5cd34a0a6f042a8a067ebcf35f1a3b0cdcf5e35b0c1e84a6d2bb8e88f14edab",
       "engraphis/core/ids.py": "e47eeadfaf560bc7638e1879fc491fa82d981cd42b9e4b05ef87033b2d7dfa60",
       "engraphis/core/interfaces.py": "bd5f7f4751a035348cf99cae3e8be64f205cb2cb8fb6eb3bd7e56f5099d81f0f",
       "engraphis/core/mutations.py": "3d32b63f530204ae0394f3ebafbdf667cd86143a863ca808527d1e754d3a246e",
@@ -160,7 +160,7 @@
       "engraphis/core/poisoning.py": "e91b6b23d2717680b3f25a7a540ba04e19e815e4ce4744bdb70da9bada21e031",
       "engraphis/core/query_planner.py": "249062d67392ab7c203cc71e9040e99bee91bf570604e90949149a93cb652120",
       "engraphis/core/read_snapshots.py": "be08e63a88bd38ed91d61b28657a65201c38994856db2798b209a73151dd202a",
-      "engraphis/core/recall.py": "6750c5b2fbe0b707a4f4a1056b41dab74fdfc987fcc42a7775a30230045490f0",
+      "engraphis/core/recall.py": "85958d09c7458152f4220569a07372d1091dd25100bcd0266184ccfbffc2e9ec",
       "engraphis/core/relocation.py": "86bbd292b374539b480dddc1a9ac19292fbc17ff9fa8e1fe6ff69c91ee7c8bb9",
       "engraphis/core/resolve.py": "f01a6f55e44320ab04b97e516342f20155668863b2fc4765305e066d87586524",
       "engraphis/core/retention_policy.py": "864c03bdb6e743cd0002c706de471e920f1fa1f1a9918ab343ef4c2042b47429",
@@ -219,7 +219,7 @@
       "engraphis/routes/memory.py": "53d233c3d7a7293d41f1d9e5b313de038f75fa08425581b20f0ee91d211386de",
       "engraphis/routes/v2_api.py": "929d291c1f1ca6492ee26bd6a49a7d9bce7e9762f87adeaff9d0b1151d374e84",
       "engraphis/routes/vault.py": "503304c177cf4d81bec5a9836731c0c32b62159175dea6d0fb8ce30c97a2bc6b",
-      "engraphis/service.py": "70b07b185bf0acd87a84427778c69ce22669976c64c27782287da946a72f6e77",
+      "engraphis/service.py": "92e945ba681e98d5bd518f58426164b7b650f52553954cb3b54a382569963597",
       "engraphis/service_context.py": "0cd84538ca18b07d6440fa4cb0147510eacef2af5cf04b7a0519f2ac15a7ff87",
       "engraphis/stores/__init__.py": "48ee4326c8f28eecf46f558b7aea21adb779226a7038299017ab90196d5d84be",
       "engraphis/stores/graph.py": "ebf603b54cf8450e7c9a7319bd05db2f39fcda8491f5969d6af3e8da61571bc2",

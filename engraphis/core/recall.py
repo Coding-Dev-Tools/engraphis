@@ -1356,8 +1356,10 @@ class RecallEngine:
         # are already planned, so cap by the remaining headroom rather than assuming an
         # empty plan.
         headroom = max(0, MAX_PLANNED_QUERIES - len(existing_queries))
-        new_items = [it for it in sanitized.queries[1:][:headroom]
-                     if " ".join(it.text.split()).casefold() not in seen]
+        new_items = [
+            it for it in sanitized.queries[1:]
+            if " ".join(it.text.split()).casefold() not in seen
+        ][:headroom]
         if not new_items:
             return []
         run_configs = [
