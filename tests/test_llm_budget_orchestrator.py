@@ -440,3 +440,27 @@ def test_byok_429_isolated_json_mode_cached_and_pooled_close_safety(monkeypatch)
     assert c1._http.is_closed is False
     close_shared_managed_llm_client()
     assert c1._http.is_closed is True and m1._http.is_closed is True and get_shared_managed_llm_client(profile="fast", default_priority="background") is not c1
+
+
+def test_managed_session_scope_reads_identity_from_saved_session(monkeypatch):
+    from engraphis import cloud_session
+    from engraphis.llm.budget import managed_session_scope
+
+    monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.com")
+    monkeypatch.setattr(
+        cloud_session,
+        "_load",
+        lambda: {
+            "organization_id": "org_real",
+            "member_id": "mem_42",
+            "device_id": "dev_7",
+            "token_subject": "member",
+            "refresh_credential": "secret_must_never_appear",
+        },
+    )
+    monkeypatch.setattr(cloud_session, "saved_entitlement", lambda: {"organization_id": "org_real"})
+    url, org_id, identity = managed_session_scope()
+    assert url == "https://api.engraphis.com"
+    assert org_id == "org_real"
+    assert identity == "mem_42|dev_7|member"
+    assert "secret_must_never_appear" not in identity

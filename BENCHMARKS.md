@@ -96,12 +96,12 @@ interpretation and do not count as additional benchmark-quality gains.
 Every exact public aggregate retained below comes from the checked-in, public-safe
 [`offline-fixtures-llm-budget-orchestrator-20261129.json`](docs/benchmark-evidence/offline-fixtures-llm-budget-orchestrator-20261129.json) artifact. Its
 SHA-256 is
-`10bc70b0278d0c3f91e144aef0002557be6ef1f7f5d9fac55db9efa0b8039dae`, also recorded in the
+`4142395fdfa722ffacc8a5fe52622736c0a79e959d2f755b2c18a21a885eeaf1`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`6ae5337e4cc12857242345d98c4acf82ff837573aa5d10d1928f102ea583fa64`. The artifact defines
+`243d8bc5a61a1613985ea8809cb3d1ee8546b38624979e36b384ca4c0b215652`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 

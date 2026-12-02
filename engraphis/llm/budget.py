@@ -112,13 +112,18 @@ def managed_session_scope() -> tuple[str, str, str]:
         from engraphis import cloud_session
 
         control_url = str(cloud_session.credential_bound_control_url() or "").strip()
+        ident_fn = getattr(cloud_session, "saved_session_identity", None)
+        ident_data = ident_fn() if callable(ident_fn) else {}
+        if not isinstance(ident_data, dict):
+            ident_data = {}
         saved = cloud_session.saved_entitlement()
         if not isinstance(saved, dict):
             saved = {}
-        org_id = str(saved.get("organization_id") or "").strip()
+        merged = {**saved, **{k: v for k, v in ident_data.items() if v}}
+        org_id = str(merged.get("organization_id") or "").strip()
         org_id = org_id or os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
         identity = "|".join(
-            str(saved.get(key) or "").strip()
+            str(merged.get(key) or "").strip()
             for key in ("member_id", "device_id", "token_subject")
         )
         return (control_url, org_id, identity)

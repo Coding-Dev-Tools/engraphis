@@ -578,6 +578,23 @@ def saved_entitlement() -> dict:
         return {}
 
 
+def saved_session_identity() -> dict[str, str]:
+    """Return non-secret immutable session identity fields for cache/breaker scoping.
+
+    Never returns ``refresh_credential`` or tokens. Reads local session state only.
+    """
+    try:
+        saved = _load()
+        if not isinstance(saved, dict):
+            return {}
+        return {
+            key: str(saved.get(key) or "").strip()
+            for key in ("organization_id", "member_id", "device_id", "token_subject")
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def saved_entitlement_snapshot() -> tuple[dict, Optional[str]]:
     """Read the session once; return its entitlement plus a digest of those exact bytes.
 
