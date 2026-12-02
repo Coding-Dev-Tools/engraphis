@@ -463,3 +463,54 @@ def test_transport_security_retired_hosts_erase_error_and_multipage_hold(tmp_pat
         assert not svc_ext.store.vector_index_repair_generations("ext-vec-test", deleted_ext[0])
     finally:
         svc_ext.close()
+
+
+def test_push_team_proposals_accepts_case_insensitive_all_and_rejects_empty(tmp_path):
+    from engraphis.service import MemoryService
+    from engraphis.team_delta import TeamDeltaError, push_team_proposals
+
+    svc = MemoryService.create(db_path=str(tmp_path / "team.db"))
+    try:
+        svc.remember(
+            "Decision: standardize retry backoff to exponential jitter.",
+            workspace="acme",
+            source="agent",
+        )
+        with pytest.raises(TeamDeltaError, match="source_filter"):
+            push_team_proposals(
+                svc, workspace="acme", team_url="http://127.0.0.1:8700",
+                bearer="tok_valid_1234567890", source_filter="   ", dry_run=True,
+            )
+        report = push_team_proposals(
+            svc, workspace="acme", team_url="http://127.0.0.1:8700",
+            bearer="tok_valid_1234567890", source_filter=" ALL ", dry_run=True,
+        )
+        assert report["proposed_count"] >= 1
+    finally:
+        svc.close()
+
+
+def test_pull_team_delta_enforces_allowed_workspaces_and_defers_workspace_creation(tmp_path):
+    from engraphis.service import MemoryService
+    from engraphis.team_delta import TeamDeltaError, pull_team_delta
+
+    svc = MemoryService.create(db_path=str(tmp_path / "team2.db"))
+    try:
+        def _fail_transport(_url, _payload, _headers, _timeout):
+            raise TeamDeltaError("team API rejected request (HTTP 401)")
+
+        with pytest.raises(TeamDeltaError, match="401"):
+            pull_team_delta(
+                svc, workspace="fresh-ws", team_url="http://127.0.0.1:8700",
+                bearer="tok_valid_1234567890", transport=_fail_transport,
+            )
+        assert svc._lookup_workspace("fresh-ws") is None
+
+        svc.allowed_workspaces = frozenset({"only-this"})
+        with pytest.raises(TeamDeltaError, match="allowed_workspaces"):
+            pull_team_delta(
+                svc, workspace="fresh-ws", team_url="http://127.0.0.1:8700",
+                bearer="tok_valid_1234567890", transport=_fail_transport,
+            )
+    finally:
+        svc.close()

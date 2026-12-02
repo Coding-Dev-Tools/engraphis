@@ -96,12 +96,12 @@ interpretation and do not count as additional benchmark-quality gains.
 Every exact public aggregate retained below comes from the checked-in, public-safe
 [`offline-fixtures-team-delta-client-20261129.json`](docs/benchmark-evidence/offline-fixtures-team-delta-client-20261129.json) artifact. Its
 SHA-256 is
-`b9d7412dadba66311492c2485593f5519b9cec6a43e48007e3c82503b2cc6fb2`, also recorded in the
+`34817e2d9a02273f86af0560b15280a1cfbdad61c54dc07eebbfcd3eb7fbc4a8`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`26b34ec5332ab21a60a2506627b3eb652b969ffd68118144df0b3ff8abb97b12`. The artifact defines
+`ccc641facbc3c12084e53dc945f729952f1b883f1c654b7dea6adb02a5429419`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 

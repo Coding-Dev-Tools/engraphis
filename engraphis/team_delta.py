@@ -34,9 +34,11 @@ from engraphis.core.poisoning import assess_untrusted_payload, inspection_eligib
 from engraphis.core.secrets import SecretDetectedError, reject_secrets
 from engraphis.hosted_client import (
     DEFAULT_CONNECT_TIMEOUT_SECONDS,
+    _is_loopback_host,
     build_pinned_https_opener,
     validate_cloud_base_url,
 )
+from engraphis.http_deadline import deadline_handlers, read_response, remaining_time
 
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024
 MAX_PROPOSE_BATCH_ITEMS = 50
@@ -172,19 +174,24 @@ def _default_http_post(
             **dict(headers),
         },
     )
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    loopback_only = _is_loopback_host(urlsplit(url).hostname or "")
     opener = build_pinned_https_opener(
         urllib.request.ProxyHandler({}),
         _NoRedirectHandler(),
+        *deadline_handlers(deadline, loopback_only=loopback_only),
     )
     try:
-        with opener.open(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+        with opener.open(req, timeout=remaining_time(deadline)) as resp:
+            raw = read_response(resp, deadline, max_bytes=MAX_RESPONSE_BYTES)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise TeamDeltaError("team API response exceeded 10 MiB safety limit")
             parsed = json.loads(raw.decode("utf-8"))
             if not isinstance(parsed, dict):
                 raise TeamDeltaError("team API returned a non-object JSON payload")
             return parsed
+    except TimeoutError as exc:
+        raise TeamDeltaError(f"team API request timed out: {exc}") from None
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -296,6 +303,8 @@ def _purge_local_cache_entry(service: Any, local_id: str) -> bool:
     with guard_ctx:
         try:
             with service.store.write_transaction():
+                if service.store.get_memory(local_id) is None:
+                    return False
                 target_ids: list[str] = [local_id]
                 target_fn = getattr(service.store, "secure_erase_target_ids", None)
                 if callable(target_fn):
@@ -314,6 +323,11 @@ def _purge_local_cache_entry(service: Any, local_id: str) -> bool:
                         local_id, actor="team-delta-sync", _defer_maintenance=True
                     )
                 except KeyError:
+                    if repair_target is not None and confirmed_ids:
+                        service.store.acknowledge_vector_index_repairs(
+                            repair_target,
+                            service.store.vector_index_repair_generations(repair_target, confirmed_ids),
+                        )
                     return False
                 if repair_target is not None and confirmed_ids:
                     service.store.acknowledge_vector_index_repairs(
@@ -353,6 +367,9 @@ def pull_team_delta(
 ) -> dict[str, Any]:
     """Pull approved Team memories incrementally and apply permanent Team tombstones locally."""
     ws_name, base_url, origin, auth_value = _resolve_sync_target(workspace, team_url, bearer)
+    allowed_ws = getattr(service, "allowed_workspaces", None)
+    if allowed_ws is not None and ws_name not in allowed_ws:
+        raise TeamDeltaError(f"workspace {ws_name!r} is not permitted by service allowed_workspaces")
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 500:
         raise TeamDeltaError("delta limit must be between 1 and 500")
     if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1 or max_pages > 200:
@@ -361,8 +378,6 @@ def pull_team_delta(
     ws_id = service._lookup_workspace(ws_name)
     if ws_id is not None:
         _check_workspace_shareable(service, ws_name)
-    elif not dry_run:
-        ws_id = service.store.get_or_create_workspace(ws_name)
 
     state_key = cursor_state_key(ws_name, repo, origin)
     saved = _load_json_state(service.store, state_key)
@@ -412,6 +427,8 @@ def pull_team_delta(
         tombstones = resp.get("tombstones")
         if not isinstance(items, list) or not isinstance(tombstones, list):
             raise TeamDeltaError("team delta response missing items/tombstones arrays")
+        if ws_id is None and not dry_run:
+            ws_id = service.store.get_or_create_workspace(ws_name)
 
         raw_next_cursor = resp.get("next_cursor")
         if raw_next_cursor is None:
@@ -724,6 +741,12 @@ def push_team_proposals(
     from engraphis.core.store import _loads
 
     ws_name, base_url, origin, auth_value = _resolve_sync_target(workspace, team_url, bearer)
+    allowed_ws = getattr(service, "allowed_workspaces", None)
+    if allowed_ws is not None and ws_name not in allowed_ws:
+        raise TeamDeltaError(f"workspace {ws_name!r} is not permitted by service allowed_workspaces")
+    normalized_source_filter = str(source_filter or "").strip().lower()
+    if not normalized_source_filter:
+        raise TeamDeltaError("source_filter must not be empty")
     if isinstance(max_batch, bool) or not isinstance(max_batch, int) or max_batch < 1 or max_batch > MAX_PROPOSE_BATCH_ITEMS:
         raise TeamDeltaError(f"max_batch must be between 1 and {MAX_PROPOSE_BATCH_ITEMS}")
 
@@ -779,11 +802,11 @@ def push_team_proposals(
             continue
 
         row_source = str(prov.get("source") or "").strip().lower()
-        if source_filter == "all":
+        if normalized_source_filter == "all":
             if not prompt_eligible(prov, meta):
                 skipped_scope_or_quarantine += 1
                 continue
-        elif row_source != source_filter.strip().lower():
+        elif row_source != normalized_source_filter:
             continue
 
         content = _CONTROL_RE.sub("", str(row["content"] or "")).strip()
@@ -821,23 +844,26 @@ def push_team_proposals(
         }
         if item_repo:
             item_payload["repo"] = item_repo[:128]
+        _PROPOSE_WRAPPER_BYTES = len(b'{"confirmed_shared_hosting":true,"memories":[]}')
         encoded_size = len(json.dumps(item_payload, separators=(",", ":")).encode("utf-8"))
-        if encoded_size > MAX_PROPOSE_BATCH_BYTES or len(content) > 60_000:
+        if encoded_size > (MAX_PROPOSE_BATCH_BYTES - _PROPOSE_WRAPPER_BYTES) or len(content) > 60_000:
             skipped_oversized += 1
             continue
         candidates.append((local_id, digest, item_payload, encoded_size))
 
+    _PROPOSE_WRAPPER_BYTES = len(b'{"confirmed_shared_hosting":true,"memories":[]}')
     batches: list[list[tuple[str, str, dict[str, Any], int]]] = []
     current_batch: list[tuple[str, str, dict[str, Any], int]] = []
-    current_bytes = 2
+    current_bytes = _PROPOSE_WRAPPER_BYTES
     for cand in candidates:
-        cand_bytes = cand[3] + 1
+        cand_bytes = cand[3] + (1 if current_batch else 0)
         if current_batch and (
             len(current_batch) >= max_batch or current_bytes + cand_bytes > MAX_PROPOSE_BATCH_BYTES
         ):
             batches.append(current_batch)
             current_batch = []
-            current_bytes = 2
+            current_bytes = _PROPOSE_WRAPPER_BYTES
+            cand_bytes = cand[3]
         current_batch.append(cand)
         current_bytes += cand_bytes
     if current_batch:

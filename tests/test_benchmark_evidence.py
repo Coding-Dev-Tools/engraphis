@@ -35,7 +35,7 @@ from eval.performance import run as run_performance
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-team-delta-client-20261129.json"
-PUBLIC_OFFLINE_SHA = "b9d7412dadba66311492c2485593f5519b9cec6a43e48007e3c82503b2cc6fb2"
+PUBLIC_OFFLINE_SHA = "34817e2d9a02273f86af0560b15280a1cfbdad61c54dc07eebbfcd3eb7fbc4a8"
 
 
 @pytest.fixture(scope="module")
