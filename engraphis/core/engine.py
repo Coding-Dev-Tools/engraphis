@@ -757,13 +757,8 @@ class MemoryEngine:
                 def _rebuild_eligible(record: MemoryRecord) -> bool:
                     if not inspection_eligible(record.provenance, record.metadata):
                         return False
-                    if remote_embedder:
-                        sensitivity = str(record.sensitivity or "").strip().casefold()
-                        meta_sensitivity = str(
-                            (record.metadata or {}).get("sensitivity") or ""
-                        ).strip().casefold()
-                        if sensitivity == "secret" or meta_sensitivity == "secret":
-                            return False
+                    if remote_embedder and is_secret_memory(record.sensitivity, record.metadata):
+                        return False
                     return True
 
                 eligible = [record for record in records if _rebuild_eligible(record)]
@@ -1090,7 +1085,7 @@ class MemoryEngine:
         # Secret-marked memories are never transmitted to a remote embedding endpoint.
         skip_remote_secret = (
             is_remote_embedder(self.embedder)
-            and str(write_metadata.get("sensitivity") or "").strip().casefold() == "secret"
+            and is_secret_memory(None, write_metadata)
         )
         vec = (
             None
@@ -1277,7 +1272,7 @@ class MemoryEngine:
             evidence_source = str(spec.evidence_source or "").strip()
             skip_remote_secret = (
                 is_remote_embedder(self.embedder)
-                and str(write_metadata.get("sensitivity") or "").strip().casefold() == "secret"
+                and is_secret_memory(None, write_metadata)
             )
             prepared.append({
                 "content": content, "title": title, "text": text, "mtype": mt,
@@ -1567,7 +1562,7 @@ class MemoryEngine:
         poisoning = poisoning or PoisoningDecision(False)
         skip_remote_secret = (
             is_remote_embedder(self.embedder)
-            and str((metadata or {}).get("sensitivity") or "").strip().casefold() == "secret"
+            and is_secret_memory(None, metadata)
         )
         decision, neighbors, conflicted_with = None, [], None
         # Untrusted records are retained as passive inspection evidence.  They may
@@ -1751,9 +1746,13 @@ class MemoryEngine:
             # metadata["provenance"]).
             provenance=dict(meta.get("provenance") or {}),
             sensitivity=(
-                str(meta.get("sensitivity") or "").strip().casefold()
-                if str(meta.get("sensitivity") or "").strip().casefold() in {"normal", "sensitive", "secret"}
-                else "normal"
+                "secret"
+                if is_secret_memory(None, meta)
+                else (
+                    str(meta.get("sensitivity") or "").strip().casefold()
+                    if str(meta.get("sensitivity") or "").strip().casefold() in {"normal", "sensitive"}
+                    else "normal"
+                )
             ),
             embedding=None if (poisoning.quarantined or skip_remote_secret) else vec,
         )
@@ -2821,12 +2820,13 @@ class MemoryEngine:
             )[:120]
             for chunk in result.chunks
         }
+        chunk_by_id = {str(chunk.get("id") or ""): chunk for chunk in result.chunks}
         source_metadata = getattr(result, "source_metadata", {})
         secret_mask = [
             is_secret_memory(
-                None,
+                chunk_by_id.get(str(packed.id), {}).get("sensitivity"),
                 source_metadata.get(str(packed.id), {}) if isinstance(source_metadata, dict) else None,
-            )
+            ) or is_secret_memory(None, chunk_by_id.get(str(packed.id), {}).get("metadata"))
             for packed in result.packed_chunks
         ]
         per_source_support = support_scores(

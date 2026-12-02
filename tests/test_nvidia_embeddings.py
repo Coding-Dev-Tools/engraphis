@@ -841,3 +841,45 @@ def test_remote_nvidia_nim_never_exfiltrates_secret_memories_on_why_correct_appr
         assert not any(secret_marker in text for text in sent_texts)
     finally:
         svc.close()
+
+
+def test_remote_embedder_fail_closed_for_restricted_sensitivity_on_write(tmp_path):
+    """Non-standard sensitivity labels like 'restricted' must never be downgraded or sent remotely."""
+    from engraphis.backends.vector_numpy import NumpyVectorIndex
+    from engraphis.core.engine import MemoryEngine
+    from engraphis.core.interfaces import Scope
+    from engraphis.core.store import Store
+
+    embedded_texts: list[str] = []
+
+    class _RemoteSpyEmbedder:
+        dim = 8
+        model_name = "nvidia/nv-embedqa-e5-v5"
+        embedding_identity = "api:nvidia/nv-embedqa-e5-v5"
+        embedding_version = "v1"
+        is_remote = True
+
+        def embed(self, texts, *, input_type=None):
+            import numpy as np
+            embedded_texts.extend(texts)
+            arr = np.ones((len(texts), self.dim), dtype=np.float32)
+            arr /= np.linalg.norm(arr, axis=1, keepdims=True)
+            return arr
+
+    store = Store(":memory:")
+    embedder = _RemoteSpyEmbedder()
+    engine = MemoryEngine(store=store, embedder=embedder, vector_index=NumpyVectorIndex(store=store, dim=embedder.dim))
+    try:
+        ws = engine.store.get_or_create_workspace("acme")
+        res = engine.remember_with_resolution(
+            "Restricted board merger memo for Q4.",
+            workspace_id=ws,
+            scope=Scope.WORKSPACE,
+            metadata={"sensitivity": "restricted"},
+        )
+        assert embedded_texts == []
+        rec = engine.store.get_memory(res["id"])
+        assert rec is not None
+        assert rec.sensitivity == "secret"
+    finally:
+        engine.close()

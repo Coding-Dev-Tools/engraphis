@@ -96,12 +96,12 @@ interpretation and do not count as additional benchmark-quality gains.
 Every exact public aggregate retained below comes from the checked-in, public-safe
 [`offline-fixtures-nvidia-embedding-backend-20261129.json`](docs/benchmark-evidence/offline-fixtures-nvidia-embedding-backend-20261129.json) artifact. Its
 SHA-256 is
-`58046ac34b87f11fd7032e635f7ed94ea1b276981d68bb3521139afb0bed328f`, also recorded in the
+`5c08c5f654eb552b3865567b7521754de7796dc15d89dea33d83222bbe510252`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`ccd2cce1225d32a4e633ab58f91761e4779a42dcb0e7be6f05a228ceafd626b4`. The artifact defines
+`c891218fe8f739a3ba7a41bb4b7ac6a9dd2a8d8e42462f485352346599fc116a`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
