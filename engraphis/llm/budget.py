@@ -105,45 +105,64 @@ def managed_session_scope() -> tuple[str, str, str]:
     single-use refresh credential and rewrites that file. Keying on the digest therefore
     reset the breaker on every managed request, thrashed the cache, and let an in-flight
     response be re-keyed onto a different account. Use the immutable identity fields
-    instead. ``saved_session_digest()`` remains correct for detecting *revocation*, where
-    the caller genuinely wants to know the bytes changed.
+    instead, read from one load of the session file. ``saved_session_digest()`` remains
+    correct for detecting *revocation*, where the caller wants to know the bytes changed.
     """
     try:
         from engraphis import cloud_session
 
-        control_url = str(cloud_session.credential_bound_control_url() or "").strip()
-        ident_fn = getattr(cloud_session, "saved_session_identity", None)
-        ident_data = ident_fn() if callable(ident_fn) else {}
-        if not isinstance(ident_data, dict):
-            ident_data = {}
-        saved = cloud_session.saved_entitlement()
-        if not isinstance(saved, dict):
-            saved = {}
-        merged = {**saved, **{k: v for k, v in ident_data.items() if v}}
-        org_id = str(merged.get("organization_id") or "").strip()
+        control_url, ident = cloud_session.saved_session_scope()
+        org_id = str(ident.get("organization_id") or "").strip()
         org_id = org_id or os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
         identity = "|".join(
-            str(merged.get(key) or "").strip()
+            str(ident.get(key) or "").strip()
             for key in ("member_id", "device_id", "token_subject")
         )
-        return (control_url, org_id, identity)
+        return (str(control_url or "").strip(), org_id, identity)
     except Exception:  # noqa: BLE001
         return ("", "", "")
 
 
 class _AllowanceState:
-    __slots__ = ("remaining_requests", "limit", "next_release_at", "exhausted_until", "updated_at")
+    __slots__ = (
+        "remaining_requests", "limit", "next_release_at", "exhausted_until", "exhausted_at",
+        "updated_at", "refresh_claimed_at",
+    )
 
     def __init__(self) -> None:
         self.remaining_requests: Optional[int] = None
         self.limit: Optional[int] = None
         self.next_release_at: Optional[float] = None
         self.exhausted_until: float = 0.0
+        # Clock time the breaker last opened. A response to a request sent before this
+        # moment predates the exhaustion and must not clear it.
+        self.exhausted_at: float = 0.0
         self.updated_at: float = 0.0
+        self.refresh_claimed_at: float = 0.0
+
+
+def _sanitize_retry_after(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return None
+    return max(1.0, min(parsed, 86_400.0))
 
 
 class ManagedAllowanceTracker:
-    """Process-wide, thread-safe tracker scoped by active managed Cloud session."""
+    """Process-wide, thread-safe tracker scoped by active managed Cloud session.
+
+    Policy: interactive calls may run whenever the breaker is closed. Background calls
+    also need the last known reading to sit above the interactive reserve. Once the
+    allowance is exhausted the reading stays at zero after the breaker expires, so only
+    interactive calls run until a fresh reading (an interactive response, or a
+    ``GET /v1/llm/usage`` refresh claimed through ``claim_usage_refresh``) shows
+    headroom above the reserve again.
+    """
 
     def __init__(
         self, *, clock: Callable[[], float] = time.time,
@@ -154,21 +173,31 @@ class ManagedAllowanceTracker:
         self._lock = threading.RLock()
         self._states: OrderedDict[tuple[str, str, str], _AllowanceState] = OrderedDict()
 
-    def _state(self, *, create: bool) -> _AllowanceState:
+    def now(self) -> float:
+        """Return the tracker clock; callers stamp ``sent_at`` with it."""
+        return self._clock()
+
+    def _lookup(self) -> Optional[_AllowanceState]:
+        scope = self._scope_fn()
+        state = self._states.get(scope)
+        if state is not None:
+            self._states.move_to_end(scope)
+        return state
+
+    def _state(self) -> _AllowanceState:
         scope = self._scope_fn()
         state = self._states.get(scope)
         if state is not None:
             self._states.move_to_end(scope)
             return state
-        if not create:
-            return _AllowanceState()
         state = _AllowanceState()
         self._states[scope] = state
         while len(self._states) > self._max_entries:
             self._states.popitem(last=False)
         return state
 
-    def record_allowance(self, allowance_dict: Any) -> None:
+    def record_allowance(self, allowance_dict: Any, *, sent_at: Optional[float] = None) -> None:
+        """Apply an allowance reading from a request sent at ``sent_at`` (tracker clock)."""
         if not isinstance(allowance_dict, dict):
             return
         remaining = _extract_remaining(allowance_dict)
@@ -195,7 +224,15 @@ class ManagedAllowanceTracker:
             return
         now = self._clock()
         with self._lock:
-            state = self._state(create=True)
+            state = self._state()
+            if sent_at is not None and sent_at < state.exhausted_at:
+                # Stale: the request left before the breaker opened. Its reading may only
+                # lower the known headroom; it never clears the breaker or frees slots.
+                if remaining is not None and (
+                    state.remaining_requests is None or remaining < state.remaining_requests
+                ):
+                    state.remaining_requests = remaining
+                return
             if remaining is not None:
                 state.remaining_requests = remaining
             if limit is not None:
@@ -203,31 +240,38 @@ class ManagedAllowanceTracker:
             if next_release is not None:
                 state.next_release_at = next_release
             state.updated_at = now
-            if state.remaining_requests is not None:
-                if state.remaining_requests <= 0:
-                    state.remaining_requests = 0
-                    target = next_release if (next_release is not None and next_release > now) else now + 60.0
-                    state.exhausted_until = target
-                    if next_release is None:
-                        state.next_release_at = target
-                else:
-                    state.exhausted_until = 0.0
+            if remaining is None:
+                return
+            if remaining <= 0:
+                target = next_release if (next_release is not None and next_release > now) else now + 60.0
+                state.exhausted_until = max(state.exhausted_until, target)
+                state.exhausted_at = now
+                if next_release is None:
+                    state.next_release_at = target
+            else:
+                state.exhausted_until = 0.0
 
-    def record_exhausted(self, next_release_at: Any = None, retry_after_s: float = 60.0) -> None:
+    def record_exhausted(self, next_release_at: Any = None, retry_after_s: Any = None) -> None:
+        """Open the breaker after a quota 429.
+
+        ``Retry-After`` is relative and immune to client/server clock skew, so it wins
+        over the absolute ``next_release_at`` when both are present.
+        """
         now = self._clock()
         parsed_release = _parse_epoch_timestamp(next_release_at)
-        try:
-            safe_retry = float(retry_after_s)
-            safe_retry = safe_retry if math.isfinite(safe_retry) and safe_retry > 0.0 else 60.0
-        except (TypeError, ValueError):
-            safe_retry = 60.0
-        safe_retry = max(1.0, min(safe_retry, 86_400.0))
-        target_until = parsed_release if (parsed_release is not None and parsed_release > now) else now + safe_retry
+        retry_after = _sanitize_retry_after(retry_after_s)
+        if retry_after is not None:
+            target_until = now + retry_after
+        elif parsed_release is not None and parsed_release > now:
+            target_until = parsed_release
+        else:
+            target_until = now + 60.0
         with self._lock:
-            state = self._state(create=True)
+            state = self._state()
             state.remaining_requests = 0
             state.exhausted_until = max(state.exhausted_until, target_until)
-            state.next_release_at = parsed_release if parsed_release is not None else target_until
+            state.exhausted_at = now
+            state.next_release_at = state.exhausted_until
             state.updated_at = now
 
     def can_call(self, *, priority: str = "interactive", headroom_floor: Optional[int] = None) -> tuple[bool, str]:
@@ -238,21 +282,44 @@ class ManagedAllowanceTracker:
         norm_priority = (priority or "interactive").strip().lower()
         now = self._clock()
         with self._lock:
-            state = self._state(create=False)
-            if state.exhausted_until > 0.0:
-                if now < state.exhausted_until:
-                    return False, "rolling_allowance_exhausted"
-                state.exhausted_until = 0.0
-                if state.remaining_requests == 0:
-                    state.remaining_requests = None
-            if norm_priority == "background" and state.remaining_requests is not None and state.remaining_requests <= effective_floor:
+            state = self._lookup()
+            if state is None:
+                return True, "ok"
+            if now < state.exhausted_until:
+                return False, "rolling_allowance_exhausted"
+            if (
+                norm_priority == "background"
+                and state.remaining_requests is not None
+                and state.remaining_requests <= effective_floor
+            ):
                 return False, "headroom_reserved_for_interactive"
             return True, "ok"
+
+    def claim_usage_refresh(self, *, min_interval: float = 60.0) -> bool:
+        """Claim the right to re-read the allowance with ``GET /v1/llm/usage``.
+
+        True at most once per ``min_interval`` seconds per scope, and only after the
+        recorded ``next_release_at`` has passed (so the rolling window may have freed a
+        call) while the breaker is closed. The caller fetches usage and passes it to
+        ``record_allowance`` with ``sent_at``; reading usage spends no allowance.
+        """
+        now = self._clock()
+        with self._lock:
+            state = self._lookup()
+            if state is None or state.remaining_requests is None or state.next_release_at is None:
+                return False
+            if now < state.next_release_at or now < state.exhausted_until:
+                return False
+            interval = max(0.0, float(min_interval))
+            if state.refresh_claimed_at and now - state.refresh_claimed_at < interval:
+                return False
+            state.refresh_claimed_at = now
+            return True
 
     def snapshot(self) -> dict[str, Any]:
         now = self._clock()
         with self._lock:
-            state = self._state(create=False)
+            state = self._lookup() or _AllowanceState()
             exhausted = state.exhausted_until > 0.0 and now < state.exhausted_until
             return {
                 "remaining_requests": state.remaining_requests, "limit": state.limit,

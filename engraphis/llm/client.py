@@ -42,14 +42,16 @@ MANAGED_MODEL_PROFILES = ("auto", "fast", "reasoning")
 _MANAGED_PROFILE_SET = frozenset(MANAGED_MODEL_PROFILES)
 MANAGED_MAX_MESSAGE_CHARS = 22_000
 MANAGED_MAX_MESSAGES = 16
-_QUOTA_EXHAUSTED_CODES = frozenset({
-    "llm_rolling_allowance_exhausted",
-    "rolling_allowance_exhausted",
-    "insufficient_quota",
-    "quota_exceeded",
-})
+# The only 429 the managed server emits (engraphis-cloud services/llm.py).
+_MANAGED_QUOTA_EXHAUSTED_CODE = "llm_rolling_allowance_exhausted"
+# Codes BYOK providers use for an exhausted account quota; retrying cannot succeed.
+_BYOK_QUOTA_EXHAUSTED_CODES = frozenset({"insufficient_quota", "quota_exceeded"})
+_USAGE_REFRESH_INTERVAL_S = 60.0
 _MANAGED_EXHAUSTED_MESSAGE = (
     "Daily managed AI LLM allowance reached; using deterministic local fallback"
+)
+_MANAGED_RATE_LIMITED_MESSAGE = (
+    "Managed AI LLM is rate limited; using deterministic local fallback"
 )
 _MANAGED_HEADROOM_MESSAGE = (
     "Managed AI LLM background headroom reserved for interactive calls; "
@@ -339,37 +341,26 @@ def _extract_error_code(response: Any) -> str:
     return (code or str(payload.get("code") or "")).strip().lower()[:64]
 
 
-def _extract_quota_exhaustion(response: Any) -> Optional[dict[str, Any]]:
+def _quota_exhaustion(response: Any, *, managed: bool) -> Optional[dict[str, Any]]:
+    """Return breaker inputs for a quota 429, or ``None`` for any other 429.
+
+    The managed server sends ``detail.next_release_at`` and a whole-second
+    ``Retry-After`` header; older servers send neither, and the tracker then holds the
+    breaker for 60 seconds.
+    """
     code = _extract_error_code(response)
-    if code not in _QUOTA_EXHAUSTED_CODES:
+    quota = code == _MANAGED_QUOTA_EXHAUSTED_CODE if managed else code in _BYOK_QUOTA_EXHAUSTED_CODES
+    if not quota:
         return None
+    next_release_at = None
     try:
         payload = response.json()
     except Exception:  # noqa: BLE001
         payload = None
-    next_release_at, retry_after_raw = None, None
-    if isinstance(payload, dict):
-        detail, error, allowance = payload.get("detail"), payload.get("error"), payload.get("allowance")
-        if isinstance(detail, dict):
-            next_release_at, retry_after_raw = detail.get("next_release_at"), detail.get("retry_after")
-        if next_release_at is None and isinstance(error, dict):
-            next_release_at = error.get("next_release_at")
-        if next_release_at is None:
-            next_release_at = payload.get("next_release_at")
-        if next_release_at is None and isinstance(allowance, dict):
-            next_release_at = allowance.get("next_release_at")
+    if isinstance(payload, dict) and isinstance(payload.get("detail"), dict):
+        next_release_at = payload["detail"].get("next_release_at")
     headers = getattr(response, "headers", None) or {}
-    if retry_after_raw is None:
-        retry_after_raw = headers.get("retry-after") or headers.get("Retry-After")
-    retry_after_s = 60.0
-    if retry_after_raw is not None:
-        try:
-            parsed = float(retry_after_raw)
-            if math.isfinite(parsed) and parsed > 0:
-                retry_after_s = parsed
-        except (TypeError, ValueError):
-            pass
-    return {"code": code, "next_release_at": next_release_at, "retry_after_s": retry_after_s}
+    return {"code": code, "next_release_at": next_release_at, "retry_after_s": headers.get("retry-after")}
 
 
 def _is_managed_non_retryable_4xx(code: str) -> bool:
@@ -379,6 +370,88 @@ def _is_managed_non_retryable_4xx(code: str) -> bool:
 def _resolve_managed_model(model: Optional[str] = None) -> str:
     resolved = model or settings.llm_model
     return DEFAULT_MANAGED_MODEL if (not resolved or (model is None and resolved == "gpt-4o-mini")) else resolved
+
+
+def _managed_auth(timeout: Optional[float] = None) -> tuple[str, str]:
+    """Resolve a live rotating Cloud session token and the credential-bound LLM base URL."""
+    import time as _time
+
+    from engraphis import cloud_session
+    from engraphis.hosted_client import validate_cloud_base_url
+
+    if not managed_cloud_llm_available():
+        raise ValueError(
+            "No LLM API key or connected Engraphis Cloud session configured. "
+            "Connect a Pro or Team account with engraphis-connect or set ENGRAPHIS_LLM_API_KEY."
+        )
+    budget = float(timeout) if timeout is not None and timeout > 0 else 15.0
+    deadline = _time.monotonic() + min(max(budget, 1.0), 60.0)
+    try:
+        before = validate_cloud_base_url(cloud_session.credential_bound_control_url())
+        token, _organization, _compute = cloud_session.access_for_workspace(
+            None, require_compute=False, deadline=deadline
+        )
+        control = validate_cloud_base_url(cloud_session.credential_bound_control_url())
+    except TimeoutError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        status = getattr(exc, "status", None)
+        raise _LLMProviderError(
+            status=status if isinstance(status, int) and 400 <= status <= 599 else 401
+        ) from None
+    if not before or control != before:
+        raise _LLMProviderError(status=401)
+    return token, validate_llm_base_url(control.rstrip("/") + "/v1/llm")
+
+
+def _fetch_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -> Optional[dict[str, Any]]:
+    """``GET /v1/llm/usage``: the current rolling allowance. Spends no allowance."""
+    budget = min(max(float(timeout), 1.0), 15.0) if timeout is not None and timeout > 0 else 10.0
+    token, base_url = _managed_auth(timeout=budget)
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    if http is not None:
+        response = http.get(f"{base_url}/usage", headers=headers, timeout=budget)
+    else:
+        with httpx.Client(timeout=budget, follow_redirects=False) as temporary:
+            response = temporary.get(f"{base_url}/usage", headers=headers)
+    if response.status_code != 200:
+        return None
+    payload = response.json()
+    return payload if isinstance(payload, dict) else None
+
+
+def _refresh_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -> bool:
+    tracker = managed_allowance_tracker()
+    sent_at = tracker.now()
+    try:
+        usage = _fetch_managed_usage(timeout=timeout, http=http)
+    except Exception as exc:  # noqa: BLE001 - a failed refresh only keeps the reserve closed
+        logger.debug("Managed AI LLM usage refresh failed (%s)", type(exc).__name__)
+        return False
+    if usage is None:
+        return False
+    tracker.record_allowance(usage, sent_at=sent_at)
+    return True
+
+
+def managed_admission(
+    priority: str = "interactive", *, timeout: Optional[float] = None, http: Any = None,
+) -> tuple[bool, str]:
+    """Decide whether a managed call of ``priority`` may run now.
+
+    A background call blocked by the interactive reserve re-reads the allowance from
+    ``GET /v1/llm/usage`` once the recorded ``next_release_at`` has passed (at most once
+    per minute per account), so background work resumes after the rolling window frees
+    calls instead of staying blocked until an interactive call happens to succeed.
+    """
+    tracker = managed_allowance_tracker()
+    allowed, reason = tracker.can_call(priority=priority)
+    if allowed or reason != "headroom_reserved_for_interactive":
+        return allowed, reason
+    if tracker.claim_usage_refresh(min_interval=_USAGE_REFRESH_INTERVAL_S):
+        _refresh_managed_usage(timeout=timeout, http=http)
+        allowed, reason = tracker.can_call(priority=priority)
+    return allowed, reason
 
 
 class _LLMProviderError(RuntimeError):
@@ -538,34 +611,7 @@ class LLMClient:
 
     def _resolve_managed_auth(self, timeout: Optional[float] = None) -> tuple[str, str]:
         """Resolve a live rotating Cloud session token and credential-bound control URL."""
-        import time as _time
-
-        from engraphis import cloud_session
-        from engraphis.hosted_client import validate_cloud_base_url
-
-        if not managed_cloud_llm_available():
-            raise ValueError(
-                "No LLM API key or connected Engraphis Cloud session configured. "
-                "Connect a Pro or Team account with engraphis-connect or set ENGRAPHIS_LLM_API_KEY."
-            )
-        budget = float(timeout) if timeout is not None and timeout > 0 else 15.0
-        deadline = _time.monotonic() + min(max(budget, 1.0), 60.0)
-        try:
-            before = validate_cloud_base_url(cloud_session.credential_bound_control_url())
-            token, _organization, _compute = cloud_session.access_for_workspace(
-                None, require_compute=False, deadline=deadline
-            )
-            control = validate_cloud_base_url(cloud_session.credential_bound_control_url())
-        except TimeoutError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            status = getattr(exc, "status", None)
-            raise _LLMProviderError(
-                status=status if isinstance(status, int) and 400 <= status <= 599 else 401
-            ) from None
-        if not before or control != before:
-            raise _LLMProviderError(status=401)
-        return token, validate_llm_base_url(control.rstrip("/") + "/v1/llm")
+        return _managed_auth(timeout)
 
     def chat(
         self,
@@ -593,7 +639,7 @@ class LLMClient:
             cache_ctx = (payload, scope, key)
 
         if self.provider == "managed":
-            allowed, reason = managed_allowance_tracker().can_call(priority=effective_priority)
+            allowed, reason = managed_admission(effective_priority, timeout=timeout, http=self._http)
             if not allowed:
                 raise _LLMProviderError(status=429, message=_MANAGED_HEADROOM_MESSAGE if reason == "headroom_reserved_for_interactive" else _MANAGED_EXHAUSTED_MESSAGE)
             managed_key, managed_url = self._resolve_managed_auth(timeout=timeout)
@@ -804,13 +850,16 @@ class LLMClient:
         # their query string.  Keep debug logging useful without ever emitting the
         # configured endpoint verbatim.
         logger.debug("LLM provider request started")
+        # Stamp the send time: a reading from a request that left before a concurrent
+        # 429 opened the breaker is stale and must not clear it.
+        sent_at = managed_allowance_tracker().now() if self.provider == "managed" else None
         data = self._post_json(url, body, headers, timeout=timeout)
         if (
             self.provider == "managed"
             and isinstance(data, dict)
             and isinstance(data.get("allowance"), dict)
         ):
-            managed_allowance_tracker().record_allowance(data["allowance"])
+            managed_allowance_tracker().record_allowance(data["allowance"], sent_at=sent_at)
         try:
             return data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -918,20 +967,29 @@ class LLMClient:
             except httpx.HTTPStatusError as exc:
                 status = exc.response.status_code
                 if status == 429:
-                    quota_info = _extract_quota_exhaustion(exc.response)
+                    managed = self.provider == "managed"
+                    quota_info = _quota_exhaustion(exc.response, managed=managed)
+                    if managed and quota_info is not None:
+                        managed_allowance_tracker().record_exhausted(
+                            next_release_at=quota_info["next_release_at"],
+                            retry_after_s=quota_info["retry_after_s"],
+                        )
+                        raise _LLMProviderError(
+                            status=429,
+                            message=_MANAGED_EXHAUSTED_MESSAGE,
+                            error_code=quota_info["code"],
+                        ) from None
+                    if managed:
+                        # The managed server only emits the quota 429, so this one came
+                        # from an upstream proxy. Fail fast: a retry cannot reuse the key.
+                        raise _LLMProviderError(
+                            status=429, message=_MANAGED_RATE_LIMITED_MESSAGE,
+                        ) from None
                     if quota_info is not None:
-                        if self.provider == "managed":
-                            managed_allowance_tracker().record_exhausted(
-                                next_release_at=quota_info["next_release_at"],
-                                retry_after_s=quota_info["retry_after_s"],
-                            )
-                            raise _LLMProviderError(
-                                status=429,
-                                message=_MANAGED_EXHAUSTED_MESSAGE,
-                            ) from None
                         raise _LLMProviderError(
                             status=429,
                             message=_BYOK_QUOTA_EXHAUSTED_MESSAGE,
+                            error_code=quota_info["code"],
                         ) from None
                 if status in _RETRYABLE and attempt < _MAX_RETRIES:
                     retry_after = exc.response.headers.get("retry-after", "")

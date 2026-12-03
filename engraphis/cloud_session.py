@@ -578,21 +578,26 @@ def saved_entitlement() -> dict:
         return {}
 
 
-def saved_session_identity() -> dict[str, str]:
-    """Return non-secret immutable session identity fields for cache/breaker scoping.
+def saved_session_scope() -> Tuple[str, dict[str, str]]:
+    """Read the session file once; return the bound control URL and identity fields.
 
-    Never returns ``refresh_credential`` or tokens. Reads local session state only.
+    The managed LLM breaker and cache key on this on every call, so one read replaces
+    separate control-URL, identity and entitlement reads. Never returns
+    ``refresh_credential`` or tokens, makes no network call and never raises.
     """
     try:
         saved = _load()
-        if not isinstance(saved, dict):
-            return {}
-        return {
-            key: str(saved.get(key) or "").strip()
-            for key in ("organization_id", "member_id", "device_id", "token_subject")
-        }
+    except Exception:  # noqa: BLE001 - an unreadable session is simply "nothing known yet"
+        saved = {}
+    try:
+        control = _bound_control_url(saved)
     except Exception:  # noqa: BLE001
-        return {}
+        control = ""
+    identity = {
+        key: str(saved.get(key) or "").strip()
+        for key in ("organization_id", "member_id", "device_id", "token_subject")
+    }
+    return control, identity
 
 
 def saved_entitlement_snapshot() -> tuple[dict, Optional[str]]:
@@ -798,14 +803,22 @@ def _credential_family_urls(saved: dict) -> Tuple[str, str]:
     )
 
 
+def _bound_control_url(saved: dict) -> str:
+    direct_token = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", ""))
+    direct_org = os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
+    if direct_token and direct_org:
+        return os.environ.get("ENGRAPHIS_CLOUD_CONTROL_URL", "").strip()
+    control, _ = _credential_family_urls(saved)
+    return control
+
+
 def credential_bound_control_url() -> str:
     """Return the control URL bound to the credential selected for the next call."""
     direct_token = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", ""))
     direct_org = os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
     if direct_token and direct_org:
         return os.environ.get("ENGRAPHIS_CLOUD_CONTROL_URL", "").strip()
-    control, _ = _credential_family_urls(_load())
-    return control
+    return _bound_control_url(_load())
 
 
 def save_bootstrap(response: dict, *, control_url: str,

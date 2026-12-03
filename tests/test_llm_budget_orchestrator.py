@@ -67,54 +67,216 @@ def _json_resp(status: int, payload: dict, url: str = "https://api.engraphis.com
     )
 
 
-def test_429_rolling_allowance_exhausted_fails_fast_and_trips_breaker(monkeypatch):
+_SCOPE = ("https://api.engraphis.com", "org_pro", "mem_1||member")
+_T0 = 1_800_000_000.0
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Swap the process tracker for one on an injected clock; no sleeps, no wall time."""
+    from engraphis.llm import budget
+
+    now = [_T0]
+    tracker = ManagedAllowanceTracker(clock=lambda: now[0], scope_fn=lambda: _SCOPE)
+    monkeypatch.setattr(budget, "_MANAGED_ALLOWANCE_TRACKER", tracker)
+    return now
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
+
+
+def _quota_429(url: str, *, next_release_at=None, retry_after=None):
+    """The exact engraphis-cloud 429: detail code, optional new fields."""
+    detail = {"code": "llm_rolling_allowance_exhausted", "is_fallback": False}
+    headers = {"cache-control": "no-store", "pragma": "no-cache"}
+    if next_release_at is not None:
+        detail["next_release_at"] = next_release_at
+    if retry_after is not None:
+        headers["retry-after"] = str(retry_after)
+    return _json_resp(429, {"detail": detail}, url=url, headers=headers)
+
+
+def _ok(url: str, remaining: int, *, next_release_at=None, content: str = "ok"):
+    window = {"seconds": 86400, "limit": 100, "reserved_requests": 100 - remaining,
+              "remaining_requests": remaining, "next_release_at": next_release_at}
+    return _json_resp(200, {
+        "choices": [{"message": {"content": content}}],
+        "allowance": {"remaining_requests": remaining, "windows": [window]},
+    }, url=url)
+
+
+@pytest.mark.parametrize(
+    ("next_release_offset", "retry_after", "expected_hold"),
+    [
+        (900.0, 900, 900.0),     # new server: both fields agree
+        (3_600.0, 120, 120.0),   # skewed clocks: the relative Retry-After wins
+        (None, None, 60.0),      # server before the new fields: 60 s default hold
+    ],
+)
+def test_quota_429_fails_fast_and_holds_breaker_until_release(
+    monkeypatch, clock, next_release_offset, retry_after, expected_hold
+):
     _wire_managed_session(monkeypatch)
     sleep_calls: list[float] = []
     monkeypatch.setattr(time, "sleep", lambda s: sleep_calls.append(s))
-    future_release = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()
     http_calls: list[dict] = []
+    release = None if next_release_offset is None else _iso(clock[0] + next_release_offset)
 
     def fake_post(url, *, json=None, headers=None, **kwargs):  # noqa: A002
-        http_calls.append({"url": url, "body": json})
-        return _json_resp(429, {"detail": {"code": "llm_rolling_allowance_exhausted", "next_release_at": future_release}}, url=url)
+        http_calls.append(json)
+        if len(http_calls) == 1:
+            return _quota_429(url, next_release_at=release, retry_after=retry_after)
+        return _ok(url, 50)
 
     with LLMClient(provider="managed", api_key="") as client:
         monkeypatch.setattr(client._http, "post", fake_post)
         with pytest.raises(_LLMProviderError) as exc1:
             client.chat([{"role": "user", "content": "Summarize recent changes"}])
         assert exc1.value.status == 429 and "allowance" in str(exc1.value).lower()
+        assert exc1.value.error_code == "llm_rolling_allowance_exhausted"
         assert len(http_calls) == 1 and sleep_calls == []
         snap = managed_allowance_tracker().snapshot()
         assert snap["exhausted"] is True and snap["remaining_requests"] == 0
-        t0 = time.monotonic()
+        assert snap["exhausted_until"] == pytest.approx(_T0 + expected_hold)
+
+        clock[0] = _T0 + expected_hold - 1
         with pytest.raises(_LLMProviderError) as exc2:
             client.chat([{"role": "user", "content": "Another prompt"}])
         assert exc2.value.status == 429 and len(http_calls) == 1 and sleep_calls == []
-        assert (time.monotonic() - t0) * 1000.0 < 100.0
+
+        clock[0] = _T0 + expected_hold
+        assert client.chat([{"role": "user", "content": "Probe after release"}]) == "ok"
+        assert len(http_calls) == 2 and sleep_calls == []
+    assert managed_allowance_tracker().can_call(priority="background") == (True, "ok")
 
 
-def test_transient_non_quota_429_retries_and_reuses_request_key(monkeypatch):
+def test_managed_non_quota_429_from_a_proxy_fails_fast_without_breaker(monkeypatch, clock):
+    # engraphis-cloud never emits a non-quota 429; one can only come from a proxy in
+    # front of it. Retrying would reuse a request_key the server may already hold.
     _wire_managed_session(monkeypatch)
-    sleep_calls: list[float] = []
-    monkeypatch.setattr(time, "sleep", lambda s: sleep_calls.append(s))
-    seen_keys: list[str] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    calls: list[str] = []
 
     def fake_post(url, *, json=None, headers=None, **kwargs):  # noqa: A002
-        seen_keys.append(json["request_key"])
-        if len(seen_keys) == 1:
-            return _json_resp(429, {"detail": {"code": "upstream_busy"}}, url=url, headers={"retry-after": "1"})
-        return _json_resp(200, {
-            "choices": [{"message": {"content": "recovered"}}],
-            "allowance": {"remaining_requests": 88, "windows": [{"seconds": 86400, "limit": 100, "remaining_requests": 88}]},
-        }, url=url)
+        calls.append(json["request_key"])
+        return httpx.Response(
+            429, request=httpx.Request("POST", url), content=b"Too Many Requests",
+            headers={"content-type": "text/plain", "retry-after": "5"},
+        )
 
     with LLMClient(provider="managed", api_key="") as client:
         monkeypatch.setattr(client._http, "post", fake_post)
-        assert client.chat([{"role": "user", "content": "Retry test"}]) == "recovered"
-        assert len(seen_keys) == 2 and seen_keys[0] == seen_keys[1] and re.fullmatch(r"[0-9a-f]{32}", seen_keys[0])
-        assert len(sleep_calls) == 1
-        assert client.chat([{"role": "user", "content": "Retry test"}]) == "recovered"
-        assert len(seen_keys) == 3 and seen_keys[2] != seen_keys[0]
+        with pytest.raises(_LLMProviderError) as exc_info:
+            client.chat([{"role": "user", "content": "Proxy limited"}])
+    assert exc_info.value.status == 429 and "rate limited" in str(exc_info.value)
+    assert len(calls) == 1 and sleeps == []
+    assert managed_allowance_tracker().snapshot()["exhausted"] is False
+
+
+def test_stale_success_never_clears_an_open_breaker(monkeypatch, clock):
+    _wire_managed_session(monkeypatch)
+    tracker = managed_allowance_tracker()
+
+    def fake_post(url, *, json=None, headers=None, **kwargs):  # noqa: A002
+        # A concurrent call hits the quota 429 while this request is in flight.
+        clock[0] += 1.0
+        tracker.record_exhausted(retry_after_s=600)
+        clock[0] += 1.0
+        return _ok(url, 3)
+
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", fake_post)
+        assert client.chat([{"role": "user", "content": "In flight"}]) == "ok"
+    snap = tracker.snapshot()
+    assert snap["exhausted"] is True and snap["remaining_requests"] == 0
+    assert snap["exhausted_until"] == pytest.approx(_T0 + 1.0 + 600)
+
+    # Direct form: a reading sent before the breaker opened only ever lowers headroom.
+    tracker.record_allowance({"remaining_requests": 40}, sent_at=_T0)
+    assert tracker.snapshot()["exhausted"] is True and tracker.snapshot()["remaining_requests"] == 0
+
+
+def test_after_exhaustion_only_interactive_runs_until_fresh_headroom(monkeypatch, clock):
+    monkeypatch.delenv("ENGRAPHIS_LLM_INTERACTIVE_RESERVE", raising=False)
+    tracker = managed_allowance_tracker()
+    tracker.record_exhausted(retry_after_s=60)
+    assert tracker.can_call(priority="interactive") == (False, "rolling_allowance_exhausted")
+    clock[0] = _T0 + 61
+    # The breaker expired, but the freed slot belongs to the interactive reserve.
+    assert tracker.can_call(priority="interactive") == (True, "ok")
+    assert tracker.can_call(priority="background") == (False, "headroom_reserved_for_interactive")
+    assert tracker.snapshot()["remaining_requests"] == 0
+    # A fresh reading at the reserve still blocks background work; above it unblocks.
+    tracker.record_allowance({"remaining_requests": 15, "limit": 100}, sent_at=clock[0])
+    assert tracker.can_call(priority="background") == (False, "headroom_reserved_for_interactive")
+    tracker.record_allowance({"remaining_requests": 16, "limit": 100}, sent_at=clock[0])
+    assert tracker.can_call(priority="background") == (True, "ok")
+
+
+def test_background_recovers_via_rate_limited_usage_refresh(monkeypatch, clock):
+    monkeypatch.delenv("ENGRAPHIS_LLM_INTERACTIVE_RESERVE", raising=False)
+    tracker = managed_allowance_tracker()
+    fetches: list[float] = []
+    readings = [
+        {"remaining_requests": 15, "windows": [
+            {"limit": 100, "remaining_requests": 15, "next_release_at": _iso(_T0 + 310)}]},
+        {"remaining_requests": 17, "windows": [
+            {"limit": 100, "remaining_requests": 17, "next_release_at": _iso(_T0 + 900)}]},
+    ]
+
+    def fake_fetch(*, timeout=None, http=None):
+        fetches.append(clock[0])
+        return readings[len(fetches) - 1]
+
+    monkeypatch.setattr(llm_client, "_fetch_managed_usage", fake_fetch)
+    tracker.record_allowance(
+        {"remaining_requests": 10, "windows": [
+            {"limit": 100, "remaining_requests": 10, "next_release_at": _iso(_T0 + 300)}]},
+        sent_at=_T0,
+    )
+    assert llm_client.managed_admission("background") == (False, "headroom_reserved_for_interactive")
+    clock[0] = _T0 + 299
+    assert llm_client.managed_admission("background")[0] is False and fetches == []
+    # The window has freed a call: one usage read (no allowance spent), still at the reserve.
+    clock[0] = _T0 + 300
+    assert llm_client.managed_admission("background")[0] is False and fetches == [_T0 + 300]
+    # Rate limited to one read per minute even though next_release_at (T0+310) passed.
+    clock[0] = _T0 + 330
+    assert llm_client.managed_admission("background")[0] is False and len(fetches) == 1
+    clock[0] = _T0 + 360
+    assert llm_client.managed_admission("background") == (True, "ok") and len(fetches) == 2
+    # Interactive calls never trigger a refresh.
+    assert llm_client.managed_admission("interactive") == (True, "ok") and len(fetches) == 2
+
+
+def test_usage_refresh_failure_keeps_reserve_closed(monkeypatch, clock):
+    tracker = managed_allowance_tracker()
+    tracker.record_exhausted(retry_after_s=30)
+
+    def broken_fetch(*, timeout=None, http=None):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(llm_client, "_fetch_managed_usage", broken_fetch)
+    clock[0] = _T0 + 31
+    assert llm_client.managed_admission("background") == (False, "headroom_reserved_for_interactive")
+    assert tracker.snapshot()["remaining_requests"] == 0
+
+
+def test_fetch_managed_usage_reads_usage_endpoint_with_session_token(monkeypatch):
+    _wire_managed_session(monkeypatch)
+    seen: list[tuple[str, dict]] = []
+
+    class _Http:
+        def get(self, url, *, headers=None, timeout=None):
+            seen.append((url, headers))
+            return _json_resp(200, {"remaining_requests": 70, "windows": []}, url=url)
+
+    usage = llm_client._fetch_managed_usage(http=_Http())
+    assert usage == {"remaining_requests": 70, "windows": []}
+    assert seen[0][0] == "https://api.engraphis.com/v1/llm/usage"
+    assert seen[0][1]["Authorization"] == "Bearer rotating-token"
 
 
 def test_allowance_updates_headroom_and_managed_priority(monkeypatch):
@@ -335,14 +497,11 @@ def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
 
     # The managed cache scope must survive a credential rotation: keying it on the
     # rewritten session bytes reset the breaker and thrashed the cache on every call.
-    monkeypatch.setattr(
-        cloud_session, "saved_entitlement",
-        lambda: {
-            "plan": "pro", "status": "active", "cloud_access_active": True,
-            "organization_id": "org_pro", "member_id": "mem_1", "token_subject": "member",
-        },
-    )
-    monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: "digest-a")
+    session_file = {
+        "control_url": "https://api.engraphis.com", "refresh_credential": "rotation-a",
+        "organization_id": "org_pro", "member_id": "mem_1", "token_subject": "member",
+    }
+    monkeypatch.setattr(cloud_session, "_load", lambda: dict(session_file))
     with LLMClient(provider="managed", api_key="", profile="fast") as c_m:
         monkeypatch.setattr(c_m._http, "post", make_post("M1"))
         assert c_m.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M1"}'
@@ -353,19 +512,13 @@ def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
     monkeypatch.setattr(cloud_session, "configured", lambda require_compute=False: True)
 
     # A rotation that keeps the same account is a cache hit, not a cold miss.
-    monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: "digest-b")
+    session_file["refresh_credential"] = "rotation-b"
     with LLMClient(provider="managed", api_key="", profile="fast") as c_m2:
         monkeypatch.setattr(c_m2._http, "post", make_post("M2"))
         assert c_m2.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M1"}'
 
     # A genuinely different account must miss.
-    monkeypatch.setattr(
-        cloud_session, "saved_entitlement",
-        lambda: {
-            "plan": "pro", "status": "active", "cloud_access_active": True,
-            "organization_id": "org_other", "member_id": "mem_2", "token_subject": "member",
-        },
-    )
+    session_file.update(organization_id="org_other", member_id="mem_2")
     with LLMClient(provider="managed", api_key="", profile="fast") as c_m3:
         monkeypatch.setattr(c_m3._http, "post", make_post("M3"))
         assert c_m3.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M3"}'
@@ -446,21 +599,32 @@ def test_managed_session_scope_reads_identity_from_saved_session(monkeypatch):
     from engraphis import cloud_session
     from engraphis.llm.budget import managed_session_scope
 
-    monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.com")
-    monkeypatch.setattr(
-        cloud_session,
-        "_load",
-        lambda: {
+    loads: list[int] = []
+
+    def _load():
+        loads.append(1)
+        return {
+            "control_url": "https://api.engraphis.com",
             "organization_id": "org_real",
             "member_id": "mem_42",
             "device_id": "dev_7",
             "token_subject": "member",
             "refresh_credential": "secret_must_never_appear",
-        },
-    )
-    monkeypatch.setattr(cloud_session, "saved_entitlement", lambda: {"organization_id": "org_real"})
+        }
+
+    monkeypatch.delenv("ENGRAPHIS_CLOUD_CONTROL_URL", raising=False)
+    monkeypatch.setattr(cloud_session, "_load", _load)
     url, org_id, identity = managed_session_scope()
     assert url == "https://api.engraphis.com"
     assert org_id == "org_real"
     assert identity == "mem_42|dev_7|member"
-    assert "secret_must_never_appear" not in identity
+    assert "secret_must_never_appear" not in repr((url, org_id, identity))
+    # One read of the session file per scope lookup (it runs on every managed call).
+    assert len(loads) == 1
+
+    def _unreadable():
+        raise cloud_session.CloudSessionError("unreadable")
+
+    monkeypatch.setattr(cloud_session, "_load", _unreadable)
+    # An unreadable session degrades to the same stable "nothing known" scope as no session.
+    assert managed_session_scope() == ("", "", "||")
