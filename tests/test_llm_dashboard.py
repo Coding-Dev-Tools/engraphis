@@ -467,6 +467,10 @@ def test_pro_and_team_paid_or_trial_auto_activates_structured_extractor_proactiv
             return "Use PostgreSQL 16 for the billing ledger [1]."
 
     monkeypatch.setattr(llm_client, "LLMClient", _ManagedExtractLLM)
+    # Ingest borrows the pooled background client; inject the same fake there.
+    monkeypatch.setattr(
+        llm_client, "get_shared_managed_llm_client", lambda **_kw: _ManagedExtractLLM()
+    )
     svc = MemoryService.create(str(tmp_path / "auto_trial.db"), embed_model="", extractor="none")
     try:
         assert svc.engine.extractor is None  # No eager credential inspection at create time.

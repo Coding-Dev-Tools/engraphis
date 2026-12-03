@@ -1241,7 +1241,6 @@ class LLMClient:
         raise _LLMProviderError(unreachable=True) from None
 
 
-_REAL_LLM_CLIENT_CLS = LLMClient
 _SHARED_MANAGED_LOCK = threading.RLock()
 _SHARED_MANAGED_CLIENTS: OrderedDict[tuple[Optional[str], str, str], LLMClient] = OrderedDict()
 _SHARED_MANAGED_MAX_CLIENTS = 16
@@ -1262,11 +1261,6 @@ def get_shared_managed_llm_client(
     """Return a thread-safe pooled managed ``LLMClient`` reused across calls."""
     norm_profile = _normalize_managed_profile(profile)
     norm_priority = (default_priority or "interactive").strip().lower()
-    if LLMClient is not _REAL_LLM_CLIENT_CLS:
-        kwargs: dict[str, Any] = {"provider": "managed", "profile": norm_profile, "default_priority": norm_priority}
-        if model is not None:
-            kwargs["model"] = model
-        return LLMClient(**kwargs)
     key = (norm_profile, norm_priority, "" if norm_profile is not None else _resolve_managed_model(model))
     with _SHARED_MANAGED_LOCK:
         client = _SHARED_MANAGED_CLIENTS.get(key)

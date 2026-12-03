@@ -193,6 +193,20 @@ _INTERNAL_DERIVED_GRAPH_KEY = "unverified_derived_graph"
 EXTRACTOR_METADATA_KEYS = frozenset(
     (*GRAPH_HINT_KEYS, "chunking", "llm_extraction", "extraction_fallback")
 )
+def _accepts_positional_argument(func: Optional[Callable[..., Any]]) -> bool:
+    if func is None:
+        return False
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.VAR_POSITIONAL,
+    )
+    try:
+        return any(p.kind in positional for p in inspect.signature(func).parameters.values())
+    except (TypeError, ValueError):
+        return False
+
+
 # Content-free reasons an LLM extractor may record when it fell back to its
 # deterministic path; ``input_exceeds_llm_limit`` means the LLM never saw the input.
 _EXTRACTION_FALLBACK_REASONS = frozenset({"provider_or_output_error", "input_exceeds_llm_limit"})
@@ -519,6 +533,9 @@ class MemoryEngine:
         # policy and orchestration, never concrete backend selection.
         self.extractor = extractor
         self._auto_extractor_factory = auto_extractor_factory
+        # Inspected once: a factory that accepts the text can apply a complexity gate
+        # before building an extractor; the zero-argument form stays supported.
+        self._auto_extractor_accepts_text = _accepts_positional_argument(auto_extractor_factory)
         self.graph_extractor = graph_extractor
         self.graph_feeder = graph_feeder
         if graph_extractor is not None and graph_feeder is None:
@@ -2432,12 +2449,10 @@ class MemoryEngine:
         auto_managed_extractor = None
         if active_extractor is None and self._auto_extractor_factory is not None and not input_poisoning.quarantined:
             try:
-                try:
-                    pos_kinds = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
-                    accepts_text = any(p.kind in pos_kinds for p in inspect.signature(self._auto_extractor_factory).parameters.values())
-                except (TypeError, ValueError):
-                    accepts_text = False
-                auto_managed_extractor = self._auto_extractor_factory(text) if accepts_text else self._auto_extractor_factory()
+                auto_managed_extractor = (
+                    self._auto_extractor_factory(text) if self._auto_extractor_accepts_text
+                    else self._auto_extractor_factory()
+                )
                 active_extractor = auto_managed_extractor
             except Exception:
                 auto_managed_extractor = None

@@ -565,7 +565,7 @@ def test_managed_prompt_trimmer_and_profiles(monkeypatch):
     assert re.fullmatch(r"[0-9a-f]{32}", captured_bodies[0]["request_key"]) and captured_bodies[1]["model"] == DEFAULT_MANAGED_MODEL
 
 
-def test_engine_ingest_gates_auto_managed_without_affecting_explicit_extractors(monkeypatch, tmp_path):
+def test_engine_ingest_gates_auto_managed_without_affecting_explicit_extractors(monkeypatch, tmp_path, clock):
     _wire_managed_session(monkeypatch)
     for var in ("ENGRAPHIS_EXTRACTOR", "ENGRAPHIS_LLM_AUTO_EXTRACT", "ENGRAPHIS_LLM_EXTRACT_MIN_CHARS"):
         monkeypatch.delenv(var, raising=False)
@@ -587,7 +587,20 @@ def test_engine_ingest_gates_auto_managed_without_affecting_explicit_extractors(
             extract_calls.append(prompt)
             return {"facts": [{"content": "Billing runs on PostgreSQL 16.", "title": "Billing DB", "mtype": "semantic", "importance": 0.8, "keywords": ["postgres"], "entities": ["PostgreSQL 16"], "relations": []}]}
 
-    monkeypatch.setattr(llm_client, "LLMClient", _SpyManagedLLM)
+    spy = _SpyManagedLLM()
+    pool_requests: list[dict] = []
+    monkeypatch.setattr(
+        llm_client, "get_shared_managed_llm_client",
+        lambda **kw: (pool_requests.append(kw), spy)[1],
+    )
+    usage_reads: list[float] = []
+
+    def fake_usage(*, timeout=None, http=None):
+        usage_reads.append(clock[0])
+        return {"remaining_requests": 40, "windows": [
+            {"limit": 100, "remaining_requests": 40, "next_release_at": _iso(clock[0] + 3_600)}]}
+
+    monkeypatch.setattr(llm_client, "_fetch_managed_usage", fake_usage)
     svc = MemoryService.create(str(tmp_path / "gate.db"), embed_model="", extractor="none")
     try:
         short_res = svc.ingest("Billing runs on PostgreSQL 16.", workspace="ws_gate")
@@ -596,9 +609,18 @@ def test_engine_ingest_gates_auto_managed_without_affecting_explicit_extractors(
         assert rec is not None and "extraction_fallback" not in rec.metadata
         rich_res = svc.ingest("Billing runs on PostgreSQL 16. All migrations require staging sign-off.", workspace="ws_gate")
         assert len(extract_calls) == 1 and rich_res["extracted"] is True
-        managed_allowance_tracker().record_allowance({"remaining_requests": 10, "limit": 100})
+        assert pool_requests == [{"profile": "fast", "default_priority": "background"}]
+        managed_allowance_tracker().record_allowance(
+            {"remaining_requests": 10, "windows": [
+                {"limit": 100, "remaining_requests": 10, "next_release_at": _iso(clock[0] + 600)}]},
+            sent_at=clock[0],
+        )
         reserved_res = svc.ingest("Auth uses PASETO tokens. Refresh tokens rotate on every login.", workspace="ws_gate")
-        assert len(extract_calls) == 1 and reserved_res["extracted"] is False
+        assert len(extract_calls) == 1 and reserved_res["extracted"] is False and usage_reads == []
+        # Once the window frees calls, ingest re-reads usage (no allowance spent) and resumes.
+        clock[0] += 600
+        resumed = svc.ingest("Auth uses PASETO tokens. Refresh tokens rotate on every login.", workspace="ws_gate")
+        assert usage_reads == [clock[0]] and len(extract_calls) == 2 and resumed["extracted"] is True
     finally:
         svc.close()
 
