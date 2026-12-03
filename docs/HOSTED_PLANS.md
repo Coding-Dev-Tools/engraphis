@@ -76,8 +76,8 @@ engraphis connect --token <CONNECT_TOKEN> --enable-managed-jev --enable-managed-
 ```
 
 The dashboard connect accepts a token only when you type or paste it into that dialog; it never
-redeems a token carried in a link and clears one from the address bar. While hosted access is not
-live, returning to the dashboard tab asks Engraphis Cloud for the current plan
+redeems a token carried in a link and clears one from the address bar. On a connected installation
+whose hosted access is not live, returning to the dashboard tab asks Engraphis Cloud for the current plan
 (`POST /api/license/refresh`, at most once per 30 seconds per process), so a trial or subscription
 started in the account portal unlocks without a restart.
 

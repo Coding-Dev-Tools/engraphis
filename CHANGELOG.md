@@ -7,7 +7,8 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 - Connect an installation to Engraphis Cloud from the dashboard: **Connect with token** (Manage →
   Plans & billing, and the Engraphis Cloud preferences card) redeems a pasted device connect token
-  through the loopback-only `POST /api/cloud/connect`, warns before replacing any configured
+  through `POST /api/cloud/connect` (loopback-only unless `ENGRAPHIS_API_TOKEN` is set, then
+  token-authenticated), warns before replacing any configured
   session, and runs one exchange at a time. Tokens are never read from a URL; a token-shaped
   fragment or query value is only scrubbed from the address bar.
 - Add `POST /api/license/refresh`, a forced, deadline-bounded entitlement re-check that honours the
