@@ -39,7 +39,12 @@ from typing import Optional
 import numpy as np
 
 from engraphis.core.context import RegexTokenCounter, _starts_with_title
-from engraphis.core.interfaces import LLM, embedder_capabilities
+from engraphis.core.interfaces import (
+    LLM,
+    embedder_capabilities,
+    is_remote_embedder,
+    metadata_sensitivity,
+)
 from engraphis.core.poisoning import detect_payload_signals, prompt_eligible
 from engraphis.core.recall import RecallResult
 from engraphis.core.textutil import jaccard, tokenize
@@ -225,7 +230,28 @@ def _lexical_support(query_tokens: set[str], content_tokens: set[str]) -> float:
     )
 
 
-def support_scores(query: str, contents: list[str], embedder) -> list[float]:
+def secret_source_mask(result: RecallResult, packed_chunks) -> list[bool]:
+    """Which packed sources recall marked secret, in ``packed_chunks`` order.
+
+    ``RecallResult.source_metadata`` is projected from the stored row (see
+    ``core.recall._source_safety_metadata``), so it carries the effective label.
+    """
+    source_metadata = getattr(result, "source_metadata", {})
+    if not isinstance(source_metadata, dict):
+        source_metadata = {}
+    return [
+        metadata_sensitivity(source_metadata.get(str(packed.id))) == "secret"
+        for packed in packed_chunks
+    ]
+
+
+def support_scores(
+    query: str,
+    contents: list[str],
+    embedder,
+    *,
+    secret_mask: Optional[list[bool]] = None,
+) -> list[float]:
     """Absolute per-source support from declared semantic and lexical evidence.
 
     Both arms are query-independent in scale — unlike the recall score, which is min-max
@@ -233,13 +259,22 @@ def support_scores(query: str, contents: list[str], embedder) -> list[float]:
     why groundedness is recomputed here rather than read off ``chunk["score"]``. The
     cosine is taken over *stopword-filtered* text, then conservatively discounted when
     a multi-term query and source share only one topic term.
+
+    ``secret_mask`` flags sources that are device-local. A remote embedder never
+    receives their text; those sources are scored on lexical evidence only.
     """
     if not contents:
         return []
     q_tokens = tokenize(query) - _QUERY_FRAMING_TERMS
     semantic_scores = [0.0] * len(contents)
-    if embedder_capabilities(embedder)["semantic_support"]:
-        texts = [_filtered_text(query)] + [_filtered_text(c) for c in contents]
+    blocked = (
+        {index for index, flagged in enumerate(secret_mask or []) if flagged}
+        if is_remote_embedder(embedder)
+        else set()
+    )
+    embeddable = [index for index in range(len(contents)) if index not in blocked]
+    if embedder_capabilities(embedder)["semantic_support"] and embeddable:
+        texts = [_filtered_text(query)] + [_filtered_text(contents[i]) for i in embeddable]
         try:
             vectors = embedder.embed(texts)
             if len(vectors) != len(texts):
@@ -249,7 +284,7 @@ def support_scores(query: str, contents: list[str], embedder) -> list[float]:
                 raise ValueError("semantic embedder returned an invalid query vector")
             query_norm = float(np.linalg.norm(query_vector))
             normalized_query_vector = query_vector / (query_norm or 1.0)
-            for index, raw_vector in enumerate(vectors[1:]):
+            for index, raw_vector in zip(embeddable, vectors[1:]):
                 content_vector = np.asarray(raw_vector, dtype=float)
                 if (
                     content_vector.shape != normalized_query_vector.shape
@@ -420,7 +455,9 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
         chunks.append({**raw, "content": packed.excerpt, "attribution": packed.attribution})
         eligible_packed.append(packed)
     contents = [str(c.get("content", "")) for c in chunks]
-    per = support_scores(query, contents, embedder)
+    per = support_scores(
+        query, contents, embedder, secret_mask=secret_source_mask(result, eligible_packed),
+    )
     support = max(per) if per else 0.0
     count_answer_tokens = result.token_counter or RegexTokenCounter()
     budget_tokens = result.usage.budget_tokens if result.usage is not None else 0

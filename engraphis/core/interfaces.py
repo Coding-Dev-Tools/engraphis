@@ -664,6 +664,76 @@ class Embedder(Protocol):
     def embed(self, texts: list[str], *, kind: Literal["text", "code"] = "text") -> np.ndarray: ...
 
 
+def is_remote_embedder(embedder: Any) -> bool:
+    """Return True unless the embedder declares that text never leaves the process.
+
+    Fails closed: an adapter that does not declare ``is_remote`` is treated as remote,
+    so secret memories are never handed to an embedder of unknown locality. Local
+    backends opt out with ``is_remote = False``.
+    """
+    return getattr(embedder, "is_remote", True) is not False
+
+
+# The one sensitivity vocabulary. Every accepted label maps onto the ordered lattice
+# normal < sensitive < secret; any other non-empty label fails closed as ``secret`` so
+# an unrecognized classification can never be exported or sent to a remote embedder.
+SENSITIVITY_RANK: dict[str, int] = {"normal": 0, "sensitive": 1, "secret": 2}
+_SENSITIVITY_LABELS: dict[str, str] = {
+    "normal": "normal",
+    "public": "normal",
+    "sensitive": "sensitive",
+    "internal": "sensitive",
+    "secret": "secret",
+    "confidential": "secret",
+    "restricted": "secret",
+}
+
+
+def canonical_sensitivity(label: Any, *, missing: str) -> str:
+    """Map one sensitivity label onto ``normal``/``sensitive``/``secret``.
+
+    ``missing`` is returned for ``None`` or a blank label; it is ``"normal"`` for an
+    unlabelled write and ``"secret"`` for a stored row (see ``effective_sensitivity``).
+    """
+    if label is None:
+        return missing
+    normalized = str(label).strip().casefold()
+    if not normalized:
+        return missing
+    return _SENSITIVITY_LABELS.get(normalized, "secret")
+
+
+def metadata_sensitivity(metadata: Any) -> str:
+    """Sensitivity declared by a ``metadata["sensitivity"]`` label (unlabelled: normal).
+
+    This is the label a new memory's column takes from its write metadata.
+    """
+    if not isinstance(metadata, dict):
+        return "normal"
+    return canonical_sensitivity(metadata.get("sensitivity"), missing="normal")
+
+
+def effective_sensitivity(sensitivity: Any, metadata: Any = None) -> str:
+    """Effective sensitivity of a stored memory row.
+
+    A NULL or blank stored label is ``secret``: such rows predate the column default
+    and are never re-embedded remotely or exported (the same rule as the Store's sync
+    export marker). A ``metadata["sensitivity"]`` label can raise, never lower, the
+    stored label, so a legacy row that carries its classification only in metadata
+    stays protected.
+    """
+    stored = canonical_sensitivity(sensitivity, missing="secret")
+    labelled = metadata_sensitivity(metadata)
+    if SENSITIVITY_RANK[labelled] > SENSITIVITY_RANK[stored]:
+        return labelled
+    return stored
+
+
+def is_secret_memory(sensitivity: Any, metadata: Any = None) -> bool:
+    """Whether a stored memory is device-local: never exported, never remotely embedded."""
+    return effective_sensitivity(sensitivity, metadata) == "secret"
+
+
 def embedding_space_fingerprint(embedder: Any) -> str:
     """Return the durable identity of one persisted embedding vector space.
 

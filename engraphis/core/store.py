@@ -52,6 +52,7 @@ from engraphis.core.interfaces import (
     _finite_number,
     _finite_timestamp,
     advance_modified_hlc,
+    is_secret_memory,
     normalize_modified_hlc,
     normalize_closure_observations,
 )
@@ -10474,10 +10475,9 @@ class Store:
                         "sync export marker workspace does not own every memory"
                     )
                 scope = str(row["scope"] or "")
-                sensitivity = str(row["sensitivity"] or "secret")
                 if (
                     scope not in (Scope.WORKSPACE.value, Scope.REPO.value)
-                    or sensitivity not in ("normal", "sensitive")
+                    or is_secret_memory(row["sensitivity"])
                 ):
                     raise ValueError(
                         "sync export markers require a shareable workspace/repo memory"

@@ -55,6 +55,7 @@ from engraphis.core.interfaces import (
     RetrievalPolicy,
     SearchFilter,
     embedding_space_fingerprint,
+    is_secret_memory,
 )
 from engraphis.core.retrieval_policy import (
     CANDIDATE_DEPTH_MODES,
@@ -2549,6 +2550,9 @@ def _source_safety_metadata(record: MemoryRecord) -> dict:
         out["provenance"] = trust
     if str(quarantine.get("state", "")).casefold() == "quarantined":
         out["quarantine"] = {"state": "quarantined"}
+    # Grounded support scoring keeps secret sources away from remote embedders.
+    if is_secret_memory(record.sensitivity, metadata):
+        out["sensitivity"] = "secret"
     return out
 
 
