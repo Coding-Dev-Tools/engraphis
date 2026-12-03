@@ -34,6 +34,8 @@ claude mcp add engraphis -- engraphis-mcp
 
 If your client times out while the local embedding model loads, run `engraphis-init --prefetch` once.
 
+Optional passive memory: `engraphis hooks install --client claude` (or `cursor`, `commandcode`) adds a session-start briefing of approved memories and a stop hook that stages durable decisions for review. The installer backs up the settings file before each change and leaves other hooks untouched. Run `engraphis hooks install --client claude --uninstall` before `pip uninstall engraphis`. The agent setup guide (`docs/AGENT_CONNECT.md`) lists the files each client uses and the hooks' fail-open behavior.
+
 For Cursor, Cline, Zed, or Windsurf, paste the JSON block printed by `engraphis-init` into the client's MCP configuration. Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/AGENT_CONNECT.md) for the full setup.
 
 <details>
