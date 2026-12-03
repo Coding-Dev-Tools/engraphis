@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 from collections import OrderedDict
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -60,11 +61,18 @@ _MANAGED_HEADROOM_MESSAGE = (
 _BYOK_QUOTA_EXHAUSTED_MESSAGE = (
     "Provider quota exceeded (HTTP 429). Check your provider API billing and quota limits."
 )
-_MANAGED_NON_RETRYABLE_4XX_CODES = frozenset({
-    "secret_detected", "secrets_rejected", "content_policy_violation", "payload_too_large",
-    "message_too_large", "prompt_too_large", "request_too_large", "oversize_payload",
-    "oversized_request", "max_chars_exceeded", "max_messages_exceeded",
-})
+_MANAGED_UNAVAILABLE_MESSAGE = (
+    "Managed AI LLM is temporarily unavailable; using deterministic local fallback"
+)
+_MANAGED_REQUEST_REUSED_MESSAGE = (
+    "Managed AI LLM request key was already used; the server never replays a completion"
+)
+# Structured 422 detail from engraphis-cloud: {"code": "llm_invalid_request", "reason": ...}.
+_MANAGED_INVALID_REQUEST_CODE = "llm_invalid_request"
+_MANAGED_REQUEST_REUSED_PREFIX = "llm_request_already_"
+# Per process: managed control URLs whose server predates the model profiles.
+_MANAGED_PROFILES_UNSUPPORTED: set[str] = set()
+_MANAGED_PROFILES_LOCK = threading.Lock()
 _JSON_MODE_LOCK = threading.RLock()
 _JSON_MODE_UNSUPPORTED: OrderedDict[tuple[str, str, str], None] = OrderedDict()
 _JSON_MODE_MAX_ENTRIES = 128
@@ -317,28 +325,34 @@ def _trim_messages_for_managed_limit(
     return normalized
 
 
-def _make_managed_request_key(model: str, messages: list[dict[str, str]]) -> str:
-    nonce = secrets.token_hex(16)
-    digest_input = f"{nonce}:{model}:{len(messages)}:{sum(len(m.get('content', '')) for m in messages)}"
-    return hashlib.sha256(digest_input.encode("utf-8")).hexdigest()[:32]
+def _make_managed_request_key() -> str:
+    """A fresh idempotency key: 128 random bits, nothing derived from the request."""
+    return secrets.token_hex(16)
 
 
-def _extract_error_code(response: Any) -> str:
+def _extract_error_detail(response: Any) -> tuple[str, str]:
+    """Return ``(code, reason)`` from a provider error body; both lower-cased, bounded."""
     try:
         payload = response.json()
     except Exception:  # noqa: BLE001
-        return ""
+        return "", ""
     if not isinstance(payload, dict):
-        return ""
+        return "", ""
     detail, error = payload.get("detail"), payload.get("error")
-    code = ""
+    code, reason = "", ""
     if isinstance(detail, dict):
         code = str(detail.get("code") or "")
+        reason = str(detail.get("reason") or "")
     elif isinstance(detail, str) and len(detail) <= 64 and " " not in detail.strip():
         code = detail
     if not code and isinstance(error, dict):
         code = str(error.get("code") or error.get("type") or "")
-    return (code or str(payload.get("code") or "")).strip().lower()[:64]
+    code = code or str(payload.get("code") or "")
+    return code.strip().lower()[:64], reason.strip().lower()[:32]
+
+
+def _extract_error_code(response: Any) -> str:
+    return _extract_error_detail(response)[0]
 
 
 def _quota_exhaustion(response: Any, *, managed: bool) -> Optional[dict[str, Any]]:
@@ -363,8 +377,61 @@ def _quota_exhaustion(response: Any, *, managed: bool) -> Optional[dict[str, Any
     return {"code": code, "next_release_at": next_release_at, "retry_after_s": headers.get("retry-after")}
 
 
-def _is_managed_non_retryable_4xx(code: str) -> bool:
-    return bool(code) and (code in _MANAGED_NON_RETRYABLE_4XX_CODES or any(tok in code for tok in ("secret", "oversiz", "too_large", "too_long")))
+def _managed_rejected_model(exc: "_LLMProviderError") -> bool:
+    """True when a managed 422 says the requested model profile is unknown.
+
+    New servers say so with ``reason == "model"``. Servers that predate the profiles
+    answer with a free-text 422 (no code), which cannot be told apart from other
+    rejections, so it counts too: the one extra ``auto`` call is cheap and spends no
+    allowance because rejected bodies are never admitted.
+    """
+    if exc.status != 422:
+        return False
+    if exc.error_code == _MANAGED_INVALID_REQUEST_CODE:
+        return exc.reason == "model"
+    return not exc.error_code
+
+
+def _managed_rejected_json_mode(exc: "_LLMProviderError") -> bool:
+    """True when a managed 422 may be about ``response_format`` (JSON mode)."""
+    if exc.status != 422:
+        return False
+    if exc.error_code == _MANAGED_INVALID_REQUEST_CODE:
+        return exc.reason == "response_format"
+    return not exc.error_code
+
+
+def _managed_http_error(response: Any) -> "_LLMProviderError":
+    """Map a managed Cloud error response to a sanitized, non-retryable error.
+
+    Nothing the managed server returns is worth retrying with the same request: 409
+    means the key was already used (the server never replays), 503 ``llm_provider_*``
+    means it already walked its zero-cost failover chain (and counted the attempt), and
+    4xx rejections are deterministic. Callers fall back to local processing instead.
+    """
+    status = int(response.status_code)
+    code, reason = _extract_error_detail(response)
+    if status == 409 and code.startswith(_MANAGED_REQUEST_REUSED_PREFIX):
+        return _LLMProviderError(
+            status=409, error_code=code, message=_MANAGED_REQUEST_REUSED_MESSAGE,
+        )
+    if status in (502, 503, 504):
+        return _LLMProviderError(
+            status=status, error_code=code, message=_MANAGED_UNAVAILABLE_MESSAGE,
+        )
+    return _LLMProviderError(status=status, error_code=code, reason=reason)
+
+
+def _profiles_unsupported(base_url: str) -> bool:
+    with _MANAGED_PROFILES_LOCK:
+        return base_url in _MANAGED_PROFILES_UNSUPPORTED
+
+
+def _mark_profiles_unsupported(base_url: str) -> None:
+    with _MANAGED_PROFILES_LOCK:
+        if len(_MANAGED_PROFILES_UNSUPPORTED) >= 64:
+            _MANAGED_PROFILES_UNSUPPORTED.clear()
+        _MANAGED_PROFILES_UNSUPPORTED.add(base_url)
 
 
 def _resolve_managed_model(model: Optional[str] = None) -> str:
@@ -464,10 +531,13 @@ class _LLMProviderError(RuntimeError):
         unreachable: bool = False,
         message: Optional[str] = None,
         error_code: str = "",
+        reason: str = "",
     ) -> None:
         self.status = status
         self.unreachable = unreachable
         self.error_code = str(error_code or "").strip().lower()[:64]
+        # Stable structured reason from a managed 422 (e.g. "model", "secret", "size").
+        self.reason = str(reason or "").strip().lower()[:32]
         if message is not None:
             resolved = message
         elif args:
@@ -561,13 +631,11 @@ class LLMClient:
             return _managed_session_scope()
         tag = getattr(self, "_byok_scope_tag", None)
         if tag is None:
-            tag = hashlib.pbkdf2_hmac(
-                "sha256",
-                self.api_key.encode("utf-8"),
-                _CACHE_SCOPE_SALT,
-                100_000,
-                dklen=16,
-            ).hex()
+            # Keyed with a per-process random secret: the tag only separates in-memory
+            # cache entries by credential and is never stored, so a slow KDF buys nothing.
+            tag = hmac.new(
+                _CACHE_SCOPE_SALT, self.api_key.encode("utf-8"), hashlib.sha256
+            ).hexdigest()[:32]
             self._byok_scope_tag = tag
         return (self.base_url, tag, str(self.effort or ""))
 
@@ -746,7 +814,11 @@ class LLMClient:
         try:
             raw = self.chat([{"role": "user", "content": prompt}], **chat_kwargs)
         except _LLMProviderError as exc:
-            if use_json_mode and exc.status in (400, 422) and not (self.provider == "managed" and _is_managed_non_retryable_4xx(exc.error_code)):
+            json_mode_rejected = (
+                _managed_rejected_json_mode(exc) if self.provider == "managed"
+                else exc.status in (400, 422)
+            )
+            if use_json_mode and json_mode_rejected:
                 logger.debug("LLM provider rejected response_format with HTTP %d; retrying without it", exc.status)
                 chat_kwargs.pop("response_format", None)
                 raw = self.chat([{"role": "user", "content": prompt}], **chat_kwargs)
@@ -824,12 +896,17 @@ class LLMClient:
                 full_messages, max_chars=MANAGED_MAX_MESSAGE_CHARS
             )
 
+        active_key = api_key_override if api_key_override is not None else self.api_key
+        active_url = base_url_override if base_url_override is not None else self.base_url
         effective_profile = _normalize_managed_profile(profile) or self.profile
         request_model = (
             effective_profile
             if (self.provider == "managed" and effective_profile is not None)
             else self.model
         )
+        if self.provider == "managed" and request_model != "auto" and effective_profile is not None:
+            if _profiles_unsupported(active_url):
+                request_model = "auto"
         body: dict[str, Any] = {"model": request_model, "messages": full_messages}
         if temperature is not None:
             body["temperature"] = temperature
@@ -838,10 +915,7 @@ class LLMClient:
         if response_format is not None:
             body["response_format"] = response_format
         if self.provider == "managed":
-            body["request_key"] = _make_managed_request_key(request_model, full_messages)
-
-        active_key = api_key_override if api_key_override is not None else self.api_key
-        active_url = base_url_override if base_url_override is not None else self.base_url
+            body["request_key"] = _make_managed_request_key()
         headers = {"Authorization": f"Bearer {active_key}", "Content-Type": "application/json"}
         headers.update(self.extra_headers)
 
@@ -853,7 +927,23 @@ class LLMClient:
         # Stamp the send time: a reading from a request that left before a concurrent
         # 429 opened the breaker is stale and must not clear it.
         sent_at = managed_allowance_tracker().now() if self.provider == "managed" else None
-        data = self._post_json(url, body, headers, timeout=timeout)
+        try:
+            data = self._post_json(url, body, headers, timeout=timeout)
+        except _LLMProviderError as exc:
+            if not (
+                self.provider == "managed"
+                and body["model"] in _MANAGED_PROFILE_SET
+                and body["model"] != "auto"
+                and _managed_rejected_model(exc)
+            ):
+                raise
+            # A server older than the profiles (engraphis-cloud#170) rejects "fast" with
+            # 422. Retry once as "auto" under a fresh key and stop asking this server.
+            _mark_profiles_unsupported(active_url)
+            logger.info("Managed AI LLM server does not support model profiles; using auto")
+            body = {**body, "model": "auto", "request_key": _make_managed_request_key()}
+            sent_at = managed_allowance_tracker().now()
+            data = self._post_json(url, body, headers, timeout=timeout)
         if (
             self.provider == "managed"
             and isinstance(data, dict)
@@ -991,6 +1081,8 @@ class LLMClient:
                             message=_BYOK_QUOTA_EXHAUSTED_MESSAGE,
                             error_code=quota_info["code"],
                         ) from None
+                if self.provider == "managed":
+                    raise _managed_http_error(exc.response) from None
                 if status in _RETRYABLE and attempt < _MAX_RETRIES:
                     retry_after = exc.response.headers.get("retry-after", "")
                     try:
@@ -1007,14 +1099,21 @@ class LLMClient:
                 raise _LLMProviderError(status=status, error_code=err_code) from None
             except httpx.TimeoutException:
                 raise TimeoutError("LLM request exceeded its deadline") from None
-            except httpx.RequestError:
-                if attempt < _MAX_RETRIES:
+            except httpx.RequestError as exc:
+                # A managed request may already be admitted and counted unless the
+                # connection never opened, so only a connect failure is retried there.
+                retry_transport = self.provider != "managed" or isinstance(exc, httpx.ConnectError)
+                if retry_transport and attempt < _MAX_RETRIES:
                     wait = 2.0 * (attempt + 1)
                     logger.warning(
                         "LLM provider unreachable; retrying in %.1fs (attempt %d/%d)",
                         wait, attempt + 1, _MAX_RETRIES)
                     _time.sleep(wait)
                     last_exc = None
+                    if "request_key" in body:
+                        # Deliberate retry: mint a fresh key. The server never replays a
+                        # completion, so a reused key could only return 409.
+                        body = {**body, "request_key": _make_managed_request_key()}
                     continue
                 raise _LLMProviderError(unreachable=True) from None
         # Should not be reached, but satisfy the type checker.

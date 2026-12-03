@@ -12,7 +12,7 @@ import pytest
 httpx = pytest.importorskip("httpx", reason="LLM client tests require httpx")
 
 from engraphis.ai_context import build_proactive_context  # noqa: E402
-from engraphis.backends.extractor import LLMExtractor  # noqa: E402
+from engraphis.backends.extractor import LLMExtractor, StructuredLLMExtractor  # noqa: E402
 from engraphis.config import settings  # noqa: E402
 from engraphis.core.engine import MemoryEngine  # noqa: E402
 from engraphis.llm import client as llm_client  # noqa: E402
@@ -41,11 +41,13 @@ def _reset_llm_orchestrator_state():
     managed_allowance_tracker().reset()
     llm_result_cache().clear()
     llm_client._JSON_MODE_UNSUPPORTED.clear()
+    llm_client._MANAGED_PROFILES_UNSUPPORTED.clear()
     close_shared_managed_llm_client()
     yield
     managed_allowance_tracker().reset()
     llm_result_cache().clear()
     llm_client._JSON_MODE_UNSUPPORTED.clear()
+    llm_client._MANAGED_PROFILES_UNSUPPORTED.clear()
     close_shared_managed_llm_client()
 
 
@@ -277,6 +279,166 @@ def test_fetch_managed_usage_reads_usage_endpoint_with_session_token(monkeypatch
     assert usage == {"remaining_requests": 70, "windows": []}
     assert seen[0][0] == "https://api.engraphis.com/v1/llm/usage"
     assert seen[0][1]["Authorization"] == "Bearer rotating-token"
+
+
+_OLD_SERVER_422 = "invalid LLM request, non-free model, or excluded secret-like content"
+
+
+def _invalid_422(url: str, reason: str):
+    """The engraphis-cloud#170 body-validation 422."""
+    return _json_resp(422, {"detail": {"code": "llm_invalid_request", "reason": reason, "is_fallback": False}}, url=url)
+
+
+@pytest.mark.parametrize("code", ["llm_provider_busy", "llm_provider_unavailable", "llm_provider_timeout"])
+def test_managed_503_fails_fast_to_local_fallback_without_retry(monkeypatch, code):
+    # The server already walked its zero-cost failover chain and counted the attempt;
+    # retrying under the same request_key could only return 409.
+    _wire_managed_session(monkeypatch)
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    keys: list[str] = []
+
+    def fake_post(url, *, json=None, **kw):  # noqa: A002
+        keys.append(json["request_key"])
+        return _json_resp(503, {"detail": {"code": code, "is_fallback": False}}, url=url, headers={"retry-after": "60"})
+
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", fake_post)
+        with pytest.raises(_LLMProviderError) as exc_info:
+            client.chat([{"role": "user", "content": "Provider outage"}])
+        assert exc_info.value.status == 503 and exc_info.value.error_code == code
+        assert "local fallback" in str(exc_info.value)
+        assert len(keys) == 1 and sleeps == []
+        facts = StructuredLLMExtractor(client).extract("Billing uses Postgres. Deploys freeze on Fridays.")
+    assert len(keys) == 2 and sleeps == []
+    assert facts and all(f.metadata["extraction_fallback"]["mode"] == "llm_structured" for f in facts)
+    assert managed_allowance_tracker().snapshot()["exhausted"] is False
+
+
+@pytest.mark.parametrize("outcome", ["failed", "succeeded", "reserved"])
+def test_managed_409_request_key_reuse_is_clear_and_not_retried(monkeypatch, outcome):
+    _wire_managed_session(monkeypatch)
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    calls: list[str] = []
+
+    def fake_post(url, *, json=None, **kw):  # noqa: A002
+        calls.append(json["request_key"])
+        return _json_resp(409, {"detail": {"code": f"llm_request_already_{outcome}", "is_fallback": False}}, url=url)
+
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", fake_post)
+        with pytest.raises(_LLMProviderError) as exc_info:
+            client.chat([{"role": "user", "content": "Replay?"}])
+    assert exc_info.value.status == 409 and exc_info.value.error_code == f"llm_request_already_{outcome}"
+    assert "never replays" in str(exc_info.value)
+    assert len(calls) == 1 and sleeps == []
+
+
+def test_managed_keys_are_fresh_and_only_connect_failures_retry(monkeypatch):
+    _wire_managed_session(monkeypatch)
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+    keys: list[str] = []
+    outcomes = [httpx.ConnectError("refused"), "ok", "ok", httpx.ReadError("reset")]
+
+    def fake_post(url, *, json=None, **kw):  # noqa: A002
+        keys.append(json["request_key"])
+        outcome = outcomes[len(keys) - 1]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return _ok(url, 80, content="fresh")
+
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", fake_post)
+        # The connection never opened, so the server never saw the key; retry with a new one.
+        assert client.chat([{"role": "user", "content": "Same prompt"}]) == "fresh"
+        assert len(keys) == 2 and keys[0] != keys[1] and len(sleeps) == 1
+        assert client.chat([{"role": "user", "content": "Same prompt"}]) == "fresh"
+        assert len(keys) == 3 and keys[2] not in keys[:2]
+        # A mid-response failure may already be admitted and counted: no retry.
+        with pytest.raises(_LLMProviderError) as exc_info:
+            client.chat([{"role": "user", "content": "Same prompt"}])
+    assert exc_info.value.unreachable is True and len(keys) == 4 and len(sleeps) == 1
+    assert len(set(keys)) == 4 and all(re.fullmatch(r"[0-9a-f]{32}", k) for k in keys)
+
+
+def test_fast_profile_falls_back_to_auto_once_on_a_pre_profile_server(monkeypatch):
+    _wire_managed_session(monkeypatch)
+    calls: list[dict] = []
+
+    def old_server(url, *, json=None, **kw):  # noqa: A002
+        # A server before engraphis-cloud#170: aliases like "auto" resolve, "fast" and
+        # response_format do not, and every rejection is the same free-text 422.
+        calls.append(json)
+        if json["model"] != "auto" or "response_format" in json:
+            return _json_resp(422, {"detail": _OLD_SERVER_422}, url=url)
+        return _json_resp(200, {"choices": [{"message": {"content": '{"ok": true}'}}]}, url=url)
+
+    with LLMClient(provider="managed", api_key="", profile="fast") as client:
+        monkeypatch.setattr(client._http, "post", old_server)
+        assert client.chat([{"role": "user", "content": "first"}]) == '{"ok": true}'
+        assert [c["model"] for c in calls] == ["fast", "auto"]
+        assert calls[0]["request_key"] != calls[1]["request_key"]
+        # Remembered per process: no second probe.
+        assert client.chat([{"role": "user", "content": "second"}]) == '{"ok": true}'
+        assert [c["model"] for c in calls] == ["fast", "auto", "auto"]
+        # JSON mode on the same old server: one rejected call, then plain mode.
+        assert client.extract_json("Extract.", {"type": "object"}, use_cache=False) == {"ok": True}
+        assert [("response_format" in c, c["model"]) for c in calls[3:]] == [(True, "auto"), (False, "auto")]
+
+
+def test_profile_and_json_fallbacks_follow_structured_422_reasons(monkeypatch):
+    _wire_managed_session(monkeypatch)
+    calls: list[dict] = []
+    replies = {
+        "fast": lambda url, body: _json_resp(200, {"choices": [{"message": {"content": '{"v": 1}'}}]}, url=url),
+    }
+
+    def new_server(url, *, json=None, **kw):  # noqa: A002
+        calls.append(json)
+        if "secret" in json["messages"][-1]["content"]:
+            return _invalid_422(url, "secret")
+        if "response_format" in json and json["messages"][-1]["content"] == "json-reject":
+            return _invalid_422(url, "response_format")
+        return replies["fast"](url, json)
+
+    with LLMClient(provider="managed", api_key="", profile="fast") as client:
+        monkeypatch.setattr(client._http, "post", new_server)
+        # A new server accepts "fast": one call, no fallback, nothing remembered.
+        assert client.chat([{"role": "user", "content": "hello"}]) == '{"v": 1}'
+        assert [c["model"] for c in calls] == ["fast"]
+        # A secret rejection is deterministic: no profile retry, no JSON-mode retry.
+        with pytest.raises(_LLMProviderError) as exc_info:
+            client.extract_json("contains secret", {"type": "object"}, use_cache=False)
+        assert exc_info.value.status == 422 and exc_info.value.reason == "secret"
+        assert len(calls) == 2
+        # A response_format rejection drops JSON mode once and keeps the profile.
+        assert client.extract_json("json-reject", {"type": "object"}, use_cache=False) == {"v": 1}
+        assert [("response_format" in c, c["model"]) for c in calls[2:]] == [(True, "fast"), (False, "fast")]
+    assert not llm_client._MANAGED_PROFILES_UNSUPPORTED
+
+    calls.clear()
+
+    def model_rejecting_server(url, *, json=None, **kw):  # noqa: A002
+        calls.append(json)
+        if json["model"] == "reasoning":
+            return _invalid_422(url, "model")
+        return replies["fast"](url, json)
+
+    with LLMClient(provider="managed", api_key="", profile="reasoning") as client:
+        monkeypatch.setattr(client._http, "post", model_rejecting_server)
+        assert client.chat([{"role": "user", "content": "hello"}]) == '{"v": 1}'
+    assert [c["model"] for c in calls] == ["reasoning", "auto"]
+
+
+def test_byok_cache_tag_is_hmac_not_the_key():
+    with LLMClient(provider="openai", model="gpt-4o-mini", api_key="sk-byok-cache-a") as a1, \
+            LLMClient(provider="openai", model="gpt-4o-mini", api_key="sk-byok-cache-a") as a2, \
+            LLMClient(provider="openai", model="gpt-4o-mini", api_key="sk-byok-cache-b") as b:
+        tag_a1, tag_a2, tag_b = a1._cache_scope()[1], a2._cache_scope()[1], b._cache_scope()[1]
+    assert tag_a1 == tag_a2 != tag_b
+    assert re.fullmatch(r"[0-9a-f]{32}", tag_a1) and "sk-byok" not in tag_a1
 
 
 def test_allowance_updates_headroom_and_managed_priority(monkeypatch):
@@ -578,10 +740,10 @@ def test_byok_429_isolated_json_mode_cached_and_pooled_close_safety(monkeypatch)
 
     secret_calls = [0]
     with LLMClient(provider="managed", api_key="", profile="fast") as mclient:
-        monkeypatch.setattr(mclient._http, "post", lambda url, **kw: (secret_calls.__setitem__(0, secret_calls[0] + 1), _json_resp(400, {"detail": {"code": "secret_detected"}}, url=url))[1])
+        monkeypatch.setattr(mclient._http, "post", lambda url, **kw: (secret_calls.__setitem__(0, secret_calls[0] + 1), _invalid_422(url, "secret"))[1])
         with pytest.raises(_LLMProviderError) as sec_exc:
             mclient.extract_json("contains secret", {"type": "object"})
-    assert sec_exc.value.status == 400 and secret_calls[0] == 1
+    assert sec_exc.value.status == 422 and sec_exc.value.reason == "secret" and secret_calls[0] == 1
 
     c1 = get_shared_managed_llm_client(profile="fast", default_priority="background")
     assert c1 is get_shared_managed_llm_client(profile="fast", default_priority="background") and c1._shared_managed is True
