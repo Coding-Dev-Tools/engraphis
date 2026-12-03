@@ -193,6 +193,9 @@ _INTERNAL_DERIVED_GRAPH_KEY = "unverified_derived_graph"
 EXTRACTOR_METADATA_KEYS = frozenset(
     (*GRAPH_HINT_KEYS, "chunking", "llm_extraction", "extraction_fallback")
 )
+# Content-free reasons an LLM extractor may record when it fell back to its
+# deterministic path; ``input_exceeds_llm_limit`` means the LLM never saw the input.
+_EXTRACTION_FALLBACK_REASONS = frozenset({"provider_or_output_error", "input_exceeds_llm_limit"})
 
 # code↔memory linking (see _CodeSymbolMatcher / _link_memory_to_code)
 CODE_LINK_MAX_LINKS = 200      # per-memory fan-out cap (unchanged behaviour)
@@ -2475,7 +2478,7 @@ class MemoryEngine:
                 reason = str(raw_fallback.get("reason") or "")
                 if (
                     mode in {"llm", "llm_structured"}
-                    and reason == "provider_or_output_error"
+                    and reason in _EXTRACTION_FALLBACK_REASONS
                 ):
                     extracted_metadata["extraction_fallback"] = {
                         "mode": mode,

@@ -43,6 +43,9 @@ MANAGED_MODEL_PROFILES = ("auto", "fast", "reasoning")
 _MANAGED_PROFILE_SET = frozenset(MANAGED_MODEL_PROFILES)
 MANAGED_MAX_MESSAGE_CHARS = 22_000
 MANAGED_MAX_MESSAGES = 16
+# The server rejects request bodies over 64 KiB; keep message content under 56 KiB of
+# encoded JSON so keys, schema and response_format always fit beside it.
+MANAGED_MAX_MESSAGE_BYTES = 56 * 1024
 # The only 429 the managed server emits (engraphis-cloud services/llm.py).
 _MANAGED_QUOTA_EXHAUSTED_CODE = "llm_rolling_allowance_exhausted"
 # Codes BYOK providers use for an exhausted account quota; retrying cannot succeed.
@@ -262,11 +265,68 @@ def _truncate_text_to_budget(text: str, budget: int) -> str:
     return combined if combined.strip() else text[:budget]
 
 
+def _json_escapes_non_ascii() -> bool:
+    """True when this httpx serializes ``json=`` bodies with ``ensure_ascii=True``.
+
+    httpx < 0.28 escapes every non-ASCII character as ``\\uXXXX`` (6 bytes per CJK
+    character instead of 3), so the byte budget must measure what is actually sent.
+    """
+    if httpx is None:
+        return False
+    try:
+        return len(httpx.Request("POST", "http://127.0.0.1/", json="\u00e9").content) > 4
+    except Exception:  # noqa: BLE001 - assume the larger encoding
+        return True
+
+
+_JSON_ASCII_ESCAPED = _json_escapes_non_ascii()
+
+
+def _wire_len(text: str) -> int:
+    """Bytes ``text`` occupies in the JSON request body httpx will send."""
+    if _JSON_ASCII_ESCAPED:
+        return len(json.dumps(text))
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-8"))
+
+
+def _messages_fit(
+    messages: list[dict[str, str]], max_chars: int, max_bytes: int,
+) -> bool:
+    return (
+        sum(len(m["content"]) for m in messages) <= max_chars
+        and sum(_wire_len(m["content"]) for m in messages) <= max_bytes
+    )
+
+
+def managed_messages_fit(
+    messages: list[dict[str, str]],
+    *,
+    max_chars: int = MANAGED_MAX_MESSAGE_CHARS,
+    max_bytes: int = MANAGED_MAX_MESSAGE_BYTES,
+    max_messages: int = MANAGED_MAX_MESSAGES,
+) -> bool:
+    """True when ``messages`` reach the managed endpoint without any trimming."""
+    kept = [
+        {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
+        for m in messages if str(m.get("content") or "").strip()
+    ]
+    return len(kept) <= max_messages and _messages_fit(kept, max_chars, max_bytes)
+
+
 def _trim_messages_for_managed_limit(
-    messages: list[dict[str, str]], max_chars: int = MANAGED_MAX_MESSAGE_CHARS, max_messages: int = MANAGED_MAX_MESSAGES,
+    messages: list[dict[str, str]],
+    max_chars: int = MANAGED_MAX_MESSAGE_CHARS,
+    max_messages: int = MANAGED_MAX_MESSAGES,
+    max_bytes: int = MANAGED_MAX_MESSAGE_BYTES,
 ) -> list[dict[str, str]]:
-    """Bound managed Cloud messages below the char/message cap without slicing system prompts."""
+    """Bound managed chat/synthesis messages without slicing system prompts.
+
+    Enforces both the character cap and a UTF-8 byte budget (the server rejects bodies
+    over 64 KiB, and CJK text is three bytes per character). Extraction never comes
+    through here: ``chat(truncate=False)`` refuses oversize input instead.
+    """
     cap, msg_cap = max(64, int(max_chars)), max(1, int(max_messages))
+    byte_cap = max(256, int(max_bytes))
     normalized = [
         {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "")}
         for m in messages if str(m.get("content") or "").strip()
@@ -289,7 +349,9 @@ def _trim_messages_for_managed_limit(
     sys_total = sum(len(normalized[i]["content"]) for i in sys_indices)
     if sys_indices and sys_total > cap - 128:
         raise ValueError("system prompt exceeds managed LLM character limit")
-    if sum(len(m["content"]) for m in normalized) <= cap:
+    if sys_indices and sum(_wire_len(normalized[i]["content"]) for i in sys_indices) > byte_cap - 512:
+        raise ValueError("system prompt exceeds managed LLM byte limit")
+    if _messages_fit(normalized, cap, byte_cap):
         return normalized
 
     non_sys_indices = [i for i, m in enumerate(normalized) if m["role"] != "system"]
@@ -297,7 +359,13 @@ def _trim_messages_for_managed_limit(
     if non_sys_indices:
         last_user_idx = next((i for i in reversed(non_sys_indices) if normalized[i]["role"] == "user"), non_sys_indices[-1])
         kept_non_sys_indices = list(non_sys_indices)
-        while len(kept_non_sys_indices) > 1 and sum(len(normalized[i]["content"]) for i in kept_non_sys_indices) > non_sys_budget:
+
+        def _kept_fit() -> bool:
+            return _messages_fit(
+                [normalized[i] for i in (*sys_indices, *kept_non_sys_indices)], cap, byte_cap
+            )
+
+        while len(kept_non_sys_indices) > 1 and not _kept_fit():
             drop_candidate = next((i for i in kept_non_sys_indices if i != last_user_idx), None)
             if drop_candidate is None:
                 break
@@ -311,17 +379,31 @@ def _trim_messages_for_managed_limit(
         kept_set = set(sys_indices) | set(kept_non_sys_indices)
         normalized = [m for i, m in enumerate(normalized) if i in kept_set and m["content"].strip()]
 
-    while sum(len(m["content"]) for m in normalized) > cap:
+    for _ in range(64):
+        if _messages_fit(normalized, cap, byte_cap):
+            break
         non_sys_pos = [i for i, m in enumerate(normalized) if m["role"] != "system"]
         if not non_sys_pos:
             break
-        longest_idx = max(non_sys_pos, key=lambda i: len(normalized[i]["content"]))
+        longest_idx = max(non_sys_pos, key=lambda i: _wire_len(normalized[i]["content"]))
         current = normalized[longest_idx]["content"]
-        target = max(1, len(current) - (sum(len(m["content"]) for m in normalized) - cap))
-        normalized[longest_idx]["content"] = _truncate_text_to_budget(current, target)
-        if len(normalized[longest_idx]["content"]) >= len(current):
-            normalized[longest_idx]["content"] = current[:target]
+        over_chars = sum(len(m["content"]) for m in normalized) - cap
+        over_bytes = sum(_wire_len(m["content"]) for m in normalized) - byte_cap
+        target = len(current)
+        if over_chars > 0:
+            target = min(target, len(current) - over_chars)
+        if over_bytes > 0:
+            current_bytes = max(1, _wire_len(current))
+            # Shrink in proportion to the byte overshoot, with a small margin so mixed
+            # ASCII/CJK text converges in a couple of passes.
+            target = min(target, int(len(current) * (current_bytes - over_bytes) / current_bytes) - 8)
+        target = max(1, target)
+        shrunk = _truncate_text_to_budget(current, target)
+        if len(shrunk) >= len(current):
+            shrunk = current[:target]
+        if len(shrunk) >= len(current):
             break
+        normalized[longest_idx]["content"] = shrunk
     return normalized
 
 
@@ -549,6 +631,27 @@ class _LLMProviderError(RuntimeError):
         super().__init__(resolved)
 
 
+class ManagedInputTooLarge(_LLMProviderError):
+    """Managed input that cannot be sent whole; raised before any network call.
+
+    Extraction must never lose the middle of a document to trimming, so extractors
+    fall back to their marked deterministic path and record ``fallback_reason``.
+    """
+
+    fallback_reason = "input_exceeds_llm_limit"
+
+    def __init__(self) -> None:
+        super().__init__(
+            status=413,
+            error_code="llm_input_exceeds_limit",
+            reason="size",
+            message=(
+                "Input exceeds the managed AI LLM request limit; "
+                "using deterministic local fallback"
+            ),
+        )
+
+
 class LLMClient:
     """Thin REST client for multiple LLM providers."""
 
@@ -693,9 +796,19 @@ class LLMClient:
         priority: Optional[str] = None,
         response_format: Optional[dict[str, Any]] = None,
         use_cache: bool = False,
+        truncate: bool = True,
     ) -> str:
-        """Send a chat request and return the assistant's text reply."""
+        """Send a chat request and return the assistant's text reply.
+
+        Managed requests over the Cloud size limit are trimmed (oldest history first,
+        then the head/tail of the longest message) unless ``truncate=False``, which
+        raises :class:`ManagedInputTooLarge` before any network call instead.
+        """
         self._ensure_credentials()
+        if self.provider == "managed" and not truncate:
+            full = [{"role": "system", "content": system}, *messages] if system else list(messages)
+            if not managed_messages_fit(full):
+                raise ManagedInputTooLarge()
         effective_profile = _normalize_managed_profile(profile) or self.profile
         effective_priority = (priority or self.default_priority or "interactive").strip().lower()
         cache_ctx: Optional[tuple[Any, tuple[str, ...], tuple[str, str, str, str]]] = None
@@ -804,7 +917,11 @@ class LLMClient:
             if known_unsupported:
                 _JSON_MODE_UNSUPPORTED.move_to_end(json_mode_key)
         use_json_mode = self.provider not in {"anthropic", "google"} and not known_unsupported
-        chat_kwargs: dict[str, Any] = {"system": system, "temperature": 0.0, "max_tokens": 8192, "timeout": timeout}
+        # Never trim an extraction input: dropping its middle would silently lose facts.
+        chat_kwargs: dict[str, Any] = {
+            "system": system, "temperature": 0.0, "max_tokens": 8192, "timeout": timeout,
+            "truncate": False,
+        }
         if profile is not None:
             chat_kwargs["profile"] = profile
         if priority is not None:
@@ -1302,6 +1419,7 @@ class LLMProviderChain:
         priority: Optional[str] = None,
         response_format: Optional[dict[str, Any]] = None,
         use_cache: bool = False,
+        truncate: bool = True,
     ) -> str:
         kwargs: dict[str, Any] = {
             "system": system,
@@ -1317,6 +1435,8 @@ class LLMProviderChain:
             kwargs["response_format"] = response_format
         if use_cache:
             kwargs["use_cache"] = True
+        if not truncate:
+            kwargs["truncate"] = False
         return self._dispatch("chat", messages, **kwargs)
 
     def synthesize_thought(

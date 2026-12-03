@@ -27,6 +27,7 @@ from engraphis.llm.budget import (  # noqa: E402
 from engraphis.llm.client import (  # noqa: E402
     DEFAULT_MANAGED_MODEL,
     LLMClient,
+    MANAGED_MAX_MESSAGE_BYTES,
     MANAGED_MAX_MESSAGE_CHARS,
     _LLMProviderError,
     _trim_messages_for_managed_limit,
@@ -619,7 +620,8 @@ def test_engine_ingest_gates_auto_managed_without_affecting_explicit_extractors(
         eng.close()
 
 
-def test_proactive_context_synthesis_enforces_18000_char_budget():
+@pytest.mark.parametrize("provider", ["managed", "openai"])
+def test_proactive_context_synthesis_budget_applies_only_to_managed(provider):
     captured_prompts: list[str] = []
 
     class _CapturingLLM:
@@ -627,13 +629,126 @@ def test_proactive_context_synthesis_enforces_18000_char_budget():
             captured_prompts.append(messages[0]["content"])
             return "- Grounded synthesis bullet [1]."
 
+    llm = _CapturingLLM()
+    llm.provider = provider
     huge_memories = [{"id": f"mem_{i}", "title": f"Memory {i}", "content": "M" * 1_100} for i in range(24)]
     out = build_proactive_context(
         task="T" * 9_500, agent_state="A" * 19_500, memories=huge_memories,
         last_session={"summary": "S" * 5_000, "outcome": "O" * 3_000, "open_threads": ["R" * 400] * 6},
-        llm=_CapturingLLM(), synthesize=True,
+        llm=llm, synthesize=True,
     )
-    assert out["synthesized"] is True and len(captured_prompts) == 1 and len(captured_prompts[0]) <= 18_000 and "[1]" in captured_prompts[0]
+    assert out["synthesized"] is True and len(captured_prompts) == 1 and "[1]" in captured_prompts[0]
+    if provider == "managed":
+        assert len(captured_prompts[0]) <= 18_000
+    else:
+        # BYOK and local models keep the full prompt: every source and the whole task.
+        assert len(captured_prompts[0]) > 18_000 and "T" * 9_500 in captured_prompts[0]
+        assert all(f"Memory {i}" in captured_prompts[0] for i in range(24))
+
+
+def _marked_document(filler: str, *, repeat: int) -> str:
+    return "HEAD_MARKER " + (filler * repeat) + " MIDDLE_MARKER " + (filler * repeat) + " TAIL_MARKER"
+
+
+@pytest.mark.parametrize(
+    ("document", "label"),
+    [
+        (_marked_document("The billing ledger runs on PostgreSQL. ", repeat=470), "ascii-37k"),
+        # ~19,400 CJK characters fit the character cap but are ~58 KB of UTF-8.
+        (_marked_document("账本使用数据库。", repeat=1_210), "cjk"),
+    ],
+)
+def test_oversize_extraction_falls_back_to_marked_chunks_without_any_call(monkeypatch, document, label):
+    _wire_managed_session(monkeypatch)
+    if label == "ascii-37k":
+        assert 36_000 < len(document) < 38_000
+    else:
+        # The byte budget, not the character cap, is what refuses this document.
+        one = [{"role": "user", "content": document}]
+        assert llm_client.managed_messages_fit(one, max_bytes=10**9) is True
+        assert llm_client.managed_messages_fit(one) is False
+    auth_calls: list[int] = []
+    monkeypatch.setattr(llm_client, "_managed_auth", lambda timeout=None: auth_calls.append(1) or ("t", "https://api.engraphis.com/v1/llm"))
+
+    def forbidden_post(*_args, **_kwargs):
+        raise AssertionError("oversize extraction input must never reach the network")
+
+    with LLMClient(provider="managed", api_key="", profile="fast") as client:
+        monkeypatch.setattr(client._http, "post", forbidden_post)
+        with pytest.raises(llm_client.ManagedInputTooLarge):
+            client.extract_json(document, {"type": "object"})
+        facts = StructuredLLMExtractor(client).extract(document)
+        plain = LLMExtractor(client).extract(document)
+    assert auth_calls == []
+    assert facts and all(
+        f.metadata["extraction_fallback"] == {"mode": "llm_structured", "reason": "input_exceeds_llm_limit"}
+        for f in facts
+    )
+    assert not any("llm_extraction" in f.metadata for f in facts)
+    joined = "\n".join(f.content for f in facts)
+    for marker in ("HEAD_MARKER", "MIDDLE_MARKER", "TAIL_MARKER"):
+        assert marker in joined
+    # The chat-based extractor keeps its own fallback: the whole text, marked.
+    assert len(plain) == 1 and plain[0].content == document
+    assert plain[0].metadata["extraction_fallback"] == {"mode": "llm", "reason": "input_exceeds_llm_limit"}
+
+
+def test_engine_ingest_records_oversize_fallback_and_keeps_the_middle(monkeypatch, tmp_path):
+    _wire_managed_session(monkeypatch)
+    for var in ("ENGRAPHIS_EXTRACTOR", "ENGRAPHIS_LLM_AUTO_EXTRACT", "ENGRAPHIS_LLM_EXTRACT_MIN_CHARS"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    monkeypatch.setattr(settings, "llm_base_url", "")
+    shared = get_shared_managed_llm_client(profile="fast", default_priority="background")
+
+    def forbidden_post(*_args, **_kwargs):
+        raise AssertionError("oversize extraction input must never reach the network")
+
+    monkeypatch.setattr(shared._http, "post", forbidden_post)
+    document = _marked_document("Deploys freeze on Fridays until canaries settle. ", repeat=380)
+    svc = MemoryService.create(str(tmp_path / "oversize.db"), embed_model="", extractor="none")
+    try:
+        res = svc.ingest(document, workspace="ws_oversize")
+        assert res["extracted"] is False and res["count"] >= 2
+        records = [svc.store.get_memory(f["id"]) for f in res["facts"]]
+        assert all(
+            r is not None and r.metadata["extraction_fallback"]
+            == {"mode": "llm_structured", "reason": "input_exceeds_llm_limit"}
+            for r in records
+        )
+        assert "MIDDLE_MARKER" in "\n".join(r.content for r in records if r is not None)
+    finally:
+        svc.close()
+
+
+def test_managed_chat_trims_cjk_to_the_byte_budget(monkeypatch):
+    _wire_managed_session(monkeypatch)
+    bodies: list[bytes] = []
+
+    def fake_post(url, *, json=None, **kw):  # noqa: A002
+        bodies.append(httpx.Request("POST", url, json=json).content)
+        return _json_resp(200, {"choices": [{"message": {"content": "ok"}}]}, url=url)
+
+    cjk = "会议记录" * 7_500  # 30,000 characters, ~90 KB of UTF-8
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", fake_post)
+        assert client.chat([{"role": "user", "content": "START " + cjk + " END"}], system="Summarize.") == "ok"
+    sent = json.loads(bodies[0])
+    contents = [m["content"] for m in sent["messages"]]
+    assert sum(len(c) for c in contents) <= MANAGED_MAX_MESSAGE_CHARS
+    assert sum(llm_client._wire_len(c) for c in contents) <= MANAGED_MAX_MESSAGE_BYTES
+    assert len(bodies[0]) < 64 * 1024
+    assert contents[-1].startswith("START") and contents[-1].endswith("END")
+
+
+def test_wire_len_matches_the_httpx_encoding(monkeypatch):
+    text = 'café "quoted"\n会'
+    assert llm_client._wire_len(text) == len(httpx.Request("POST", "http://127.0.0.1/", json=text).content)
+    monkeypatch.setattr(llm_client, "_JSON_ASCII_ESCAPED", True)
+    # httpx < 0.28 escapes non-ASCII as \uXXXX: six bytes per CJK character.
+    assert llm_client._wire_len("会" * 10) == 2 + 60
+    assert llm_client.managed_messages_fit([{"role": "user", "content": "会" * 10_000}]) is False
 
 
 def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
