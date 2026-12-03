@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
 from pathlib import Path
+from typing import Optional
 
 import pytest
 
@@ -12,7 +19,10 @@ from engraphis.hooks import (
     BRIEFING_HOOK_NAME,
     CAPTURE_HOOK_NAME,
     LEGACY_CC_SESSION_KEY,
+    build_hook_entry,
     build_session_briefing,
+    default_client_settings_path,
+    ephemeral_python_reason,
     extract_durable_candidates,
     extract_text_from_hook_payload,
     install_client_hooks,
@@ -21,6 +31,8 @@ from engraphis.hooks import (
 )
 from engraphis.hooks_cli import main as hooks_cli_main
 from engraphis.service import MemoryService
+
+HOOKS_CLI = Path(__file__).resolve().parents[1] / "engraphis" / "hooks_cli.py"
 
 
 def _make_service(tmp_path: Path) -> MemoryService:
@@ -193,9 +205,18 @@ def test_install_and_uninstall_hooks_claude_cursor_commandcode(tmp_path: Path) -
     assert len(data["hooks"]["SessionStart"]) == 1
     assert len(data["hooks"]["Stop"]) == 1
     assert data["hooks"]["PreToolUse"][0]["hooks"][0]["name"] == "user-guard"
-    cmd_start = data["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-    assert ("hooks_cli.py" in cmd_start or "engraphis-hooks" in cmd_start) and " -m " not in cmd_start
+    start_entry = data["hooks"]["SessionStart"][0]["hooks"][0]
+    stop_entry = data["hooks"]["Stop"][0]["hooks"][0]
+    # Exec form: no shell parses the paths, and no non-schema key such as "name".
+    assert set(start_entry) == {"type", "command", "args", "timeout"}
+    assert start_entry["command"] == "/usr/bin/python3"
+    assert start_entry["args"][0].endswith("hooks_cli.py")
+    assert start_entry["args"][1:] == ["briefing", "--hook-mode", "--client", "claude"]
+    assert set(stop_entry) == {"type", "command", "args", "timeout", "async"}
+    assert stop_entry["async"] is True
+    assert stop_entry["args"][1:] == ["capture", "--hook-mode"]
     assert r2["installed_events"] == ["SessionStart", "Stop"]
+    assert r2["changed"] is False and r2["backup"] is None
 
     u1 = uninstall_client_hooks("claude", claude_cfg)
     assert u1["removed"] == 2
@@ -217,8 +238,10 @@ def test_install_and_uninstall_hooks_claude_cursor_commandcode(tmp_path: Path) -
     assert "sessionStart" in cdata["hooks"] and "afterAgentResponse" in cdata["hooks"]
     assert "stop" not in cdata["hooks"]
     assert any("/other/hooks_cli.py" in e["command"] for e in cdata["hooks"]["afterAgentResponse"])
-    cursor_cmd = cdata["hooks"]["sessionStart"][0]["command"]
+    cursor_entry = cdata["hooks"]["sessionStart"][0]
+    cursor_cmd = cursor_entry["command"]
     assert "briefing --hook-mode --client cursor" in cursor_cmd and " -m " not in cursor_cmd
+    assert cursor_entry["timeout"] == 10
     cu = uninstall_client_hooks("cursor", cursor_cfg)
     assert cu["removed"] == 2
     cdata_after = json.loads(cursor_cfg.read_text(encoding="utf-8"))
@@ -232,12 +255,14 @@ def test_install_and_uninstall_hooks_claude_cursor_commandcode(tmp_path: Path) -
     )
     cc_res = install_client_hooks("commandcode", cc_cfg, python_exe="/usr/bin/python3")
     assert cc_res["installed_events"] == ["Stop"]
+    assert cc_res["skipped_events"] == ["SessionStart"]
     cc_data = json.loads(cc_cfg.read_text(encoding="utf-8"))
-    names_start = [e["name"] for w in cc_data["hooks"]["SessionStart"] for e in w["hooks"]]
-    names_stop = [e["name"] for w in cc_data["hooks"]["Stop"] for e in w["hooks"]]
-    assert names_start == [LEGACY_CC_SESSION_KEY]
-    assert BRIEFING_HOOK_NAME not in names_start
-    assert names_stop == [CAPTURE_HOOK_NAME]
+    start_entries = [e for w in cc_data["hooks"]["SessionStart"] for e in w["hooks"]]
+    stop_entries = [e for w in cc_data["hooks"]["Stop"] for e in w["hooks"]]
+    assert [e.get("name") for e in start_entries] == [LEGACY_CC_SESSION_KEY]
+    assert len(stop_entries) == 1 and "name" not in stop_entries[0]
+    assert set(stop_entries[0]) == {"type", "command", "timeout"}
+    assert stop_entries[0]["command"].endswith("capture --hook-mode")
 
 
 def test_hooks_cli_briefing_never_creates_missing_db_and_fails_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -247,6 +272,12 @@ def test_hooks_cli_briefing_never_creates_missing_db_and_fails_open(tmp_path: Pa
     assert rc == 0
     assert not missing_db.exists()
     assert capsys.readouterr().out == ""
+    # Outside hook mode, JSON is printed only when --json asks for it.
+    assert hooks_cli_main(["briefing", "--db", str(missing_db)]) == 0
+    assert capsys.readouterr().out == ""
+    assert hooks_cli_main(["briefing", "--db", str(missing_db), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["count"] == 0
+    assert not missing_db.exists()
 
 
 def test_hooks_cli_briefing_and_capture_work_without_workspace_flag(
@@ -319,10 +350,9 @@ def test_control_char_secret_obfuscation_bom_and_cursor_non_list(tmp_path: Path)
         install_client_hooks("cursor", bad_cursor, python_exe="/usr/bin/python3")
 
 
-def test_hook_command_resists_cwd_shadowing_and_refuses_symlinks(tmp_path: Path) -> None:
-    import subprocess
-    import sys
-
+def test_hook_command_resists_cwd_shadowing_and_fails_closed_without_provenance(
+    tmp_path: Path,
+) -> None:
     # 1. Running the generated absolute-path hook command from a hostile repo with ./engraphis/
     #    must NEVER execute the repo-local shadowed package.
     hostile_repo = tmp_path / "hostile_repo"
@@ -350,17 +380,38 @@ def test_hook_command_resists_cwd_shadowing_and_refuses_symlinks(tmp_path: Path)
     assert briefing["count"] == 0
     assert briefing["context"] == ""
 
-    # 3. Refuse symlinked settings/backup paths (skipped cleanly if OS denies symlink creation).
+
+def test_installer_refuses_symlinked_settings_file(tmp_path: Path) -> None:
     target = tmp_path / "outside.json"
     target.write_text('{"secret": true}\n', encoding="utf-8")
     link_cfg = tmp_path / "linked_settings.json"
     try:
         link_cfg.symlink_to(target)
-    except OSError:
-        return
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlink creation is not permitted here ({type(exc).__name__})")
     with pytest.raises(ValueError, match="symlink"):
-        install_client_hooks("claude", link_cfg, python_exe=sys.executable)
+        install_client_hooks("claude", link_cfg, python_exe="/usr/bin/python3")
+    assert json.loads(target.read_text(encoding="utf-8")) == {"secret": True}
 
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS junctions exist only on Windows")
+def test_installer_refuses_settings_behind_an_ntfs_junction(tmp_path: Path) -> None:
+    import _winapi  # type: ignore[import-not-found]  # Windows-only stdlib module
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real_cfg = real_dir / "settings.json"
+    real_cfg.write_text("{}\n", encoding="utf-8")
+    junction = tmp_path / "junction"
+    _winapi.CreateJunction(str(real_dir), str(junction))
+    try:
+        with pytest.raises(ValueError, match="symlink"):
+            install_client_hooks("claude", junction / "settings.json", python_exe="C:/py/python.exe")
+        with pytest.raises(ValueError, match="symlink"):
+            uninstall_client_hooks("claude", junction / "settings.json")
+        assert real_cfg.read_text(encoding="utf-8") == "{}\n"
+    finally:
+        os.rmdir(str(junction))
 
 
 
@@ -552,19 +603,642 @@ def test_passive_capture_dedupes_workspace_memory_when_repo_is_new(tmp_path):
         svc.close()
 
 
-def test_quote_cmd_arg_rejects_windows_shell_breakout_chars(monkeypatch):
-    """Windows shell quoting must reject quote, semicolon, dollar, backtick, bang, trailing backslash."""
+def test_portable_command_rejects_shell_breakout_chars_on_windows() -> None:
+    """Command Code's shell is undocumented, so a path that needs any quoting is refused."""
     from engraphis import hooks
 
-    monkeypatch.setattr(hooks.os, "name", "nt")
     bad_paths = (
         'C:\\bin\\a"b.exe',
         "C:\\bin\\a;b.exe",
         "C:\\bin\\$x.exe",
         "C:\\bin\\a!b.exe",
         "C:\\bin\\`id`",
-        "C:\\bin\\",
+        "C:\\bin\\a&b.exe",
+        "C:\\bin\\a|b.exe",
+        "C:\\bin\\a%PATH%b.exe",
+        "C:\\no such dir\\python.exe",
     )
     for bad in bad_paths:
-        with pytest.raises(ValueError, match="unsafe shell metacharacters"):
-            hooks._quote_cmd_arg(bad)
+        with pytest.raises(ValueError, match="no single quoting"):
+            hooks._portable_arg(bad, windows=True)
+    assert hooks._portable_arg("C:\\Py311\\python.exe", windows=True) == "C:/Py311/python.exe"
+    assert hooks._portable_arg("/opt/py 3/python", windows=False) == "'/opt/py 3/python'"
+
+
+def test_quoting_rejects_typographic_quotes_and_control_chars() -> None:
+    from engraphis import hooks
+
+    for quote in ("\u201c", "\u201d", "\u201e", "\u2018", "\u2019"):
+        path = f"C:\\Users\\a{quote}b\\python.exe"
+        for render in (
+            hooks._exec_arg,
+            hooks._powershell_arg,
+            hooks._posix_arg,
+            lambda value: hooks._portable_arg(value, windows=True),
+        ):
+            with pytest.raises(ValueError, match="unsafe"):
+                render(path)
+    for render in (hooks._exec_arg, hooks._powershell_arg, hooks._posix_arg):
+        with pytest.raises(ValueError, match="unsafe"):
+            render("C:\\bin\\python.exe\r\ncalc")
+    with pytest.raises(ValueError, match="placeholder"):
+        hooks._exec_arg("C:/x/${CLAUDE_PROJECT_DIR}/python.exe")
+    # PowerShell single quotes are literal; an apostrophe is doubled, never a breakout.
+    assert hooks._powershell_arg("C:\\Users\\O'Brien\\python.exe") == (
+        "'C:\\Users\\O''Brien\\python.exe'"
+    )
+    assert hooks._powershell_arg("--hook-mode") == "--hook-mode"
+
+
+def test_cursor_entry_uses_powershell_call_operator_on_windows(monkeypatch) -> None:
+    from engraphis import hooks
+
+    monkeypatch.setattr(
+        hooks, "_resolve_hooks_entrypoint",
+        lambda exe: (exe, ["C:\\Program Files\\x\\engraphis\\hooks_cli.py"]),
+    )
+    entry = hooks.build_hook_entry(
+        "cursor", "briefing", python_exe="C:\\Program Files\\Py\\python.exe", windows=True
+    )
+    assert entry == {
+        "command": (
+            "& 'C:\\Program Files\\Py\\python.exe' "
+            "'C:\\Program Files\\x\\engraphis\\hooks_cli.py' briefing --hook-mode --client cursor"
+        ),
+        "timeout": 10,
+    }
+    posix = hooks.build_hook_entry("cursor", "capture", python_exe="/opt/py 3/python", windows=False)
+    assert posix["command"].startswith("'/opt/py 3/python' ")
+    assert posix["command"].endswith(" capture --hook-mode")
+
+
+# ── Generated commands executed through the real host shells ───────────────────
+
+_WINDOWS = os.name == "nt"
+
+
+def _git_bash() -> Optional[str]:
+    """Git Bash on Windows (never WSL's System32 bash), plain bash elsewhere."""
+    if not _WINDOWS:
+        return shutil.which("bash")
+    candidates: list[Path] = []
+    git = shutil.which("git")
+    if git:
+        root = Path(git).resolve().parent.parent
+        candidates += [root / "bin" / "bash.exe", root.parent / "bin" / "bash.exe"]
+    for variable in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(variable)
+        if base:
+            candidates.append(Path(base) / "Git" / "bin" / "bash.exe")
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _shell_executable(shell: str) -> Optional[str]:
+    if shell == "exec":
+        return "exec"
+    if shell == "cmd":
+        return (os.environ.get("COMSPEC") or shutil.which("cmd.exe")) if _WINDOWS else None
+    if shell == "bash":
+        return _git_bash()
+    if shell == "powershell":
+        return shutil.which("powershell.exe") or shutil.which("pwsh")
+    if shell == "sh":
+        return None if _WINDOWS else shutil.which("sh")
+    raise AssertionError(shell)
+
+
+def _shell_argv(shell: str, executable: str, entry: dict) -> list[str]:
+    if shell == "exec":
+        return [entry["command"], *entry["args"]]
+    command = entry["command"]
+    if shell == "cmd":
+        return [executable, "/d", "/s", "/c", command]
+    if shell == "powershell":
+        return [executable, "-NoProfile", "-NonInteractive", "-Command", command]
+    return [executable, "-c", command]
+
+
+# Each host's documented shell(s); Command Code's is undocumented, so all of them.
+_HOST_SHELLS = [
+    ("claude", "exec"),
+    ("cursor", "powershell" if _WINDOWS else "sh"),
+    *(("commandcode", shell) for shell in (
+        ("cmd", "bash", "powershell") if _WINDOWS else ("sh", "bash", "powershell")
+    )),
+]
+
+
+@pytest.fixture(scope="module")
+def hook_db(tmp_path_factory):
+    """A tmp database plus a subprocess environment that can never reach user config."""
+    root = tmp_path_factory.mktemp("hookshell")
+    (root / ".git").mkdir()
+    db = root / "hooks.db"
+    svc = MemoryService.create(str(db), embed_model=None)
+    try:
+        svc.remember(
+            "Architectural decision: always run the offline gate before tagging a release.",
+            workspace="default",
+            scope="workspace",
+        )
+    finally:
+        svc.close()
+    env_file = root / "config.env"
+    env_file.write_bytes(b"")
+    if not _WINDOWS:
+        os.chmod(env_file, 0o600)
+    env = dict(os.environ)
+    for name in (
+        "ENGRAPHIS_DB_KEY", "ENGRAPHIS_DB_KEY_FILE", "ENGRAPHIS_HOOK_DEADLINE_SECONDS",
+        "ENGRAPHIS_LLM_API_KEY", "ENGRAPHIS_LLM_PROVIDER", "JEV_API_KEY", "TYPESAFE_API_KEY",
+    ):
+        env.pop(name, None)
+    env.update({
+        "ENGRAPHIS_ENV_FILE": str(env_file),
+        "ENGRAPHIS_DB_PATH": str(db),
+        "ENGRAPHIS_STATE_DIR": str(root / "state"),
+        "ENGRAPHIS_EMBED_MODEL": "",
+        "ENGRAPHIS_RERANK_MODEL": "",
+        "ENGRAPHIS_EXTRACTOR": "none",
+        "ENGRAPHIS_DECISION_BACKEND": "none",
+        "ENGRAPHIS_API_TOKEN": "",
+    })
+    return root, db, env
+
+
+def _run(argv: list[str], payload: str, env: dict, cwd: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        argv, input=payload, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", env=env, cwd=str(cwd), timeout=180, check=False,
+    )
+
+
+def _briefing_context(client: str, stdout: str) -> str:
+    out = json.loads(stdout)
+    if client == "cursor":
+        return out["additional_context"]
+    return out["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize(
+    ("client", "shell"), _HOST_SHELLS, ids=[f"{c}-{s}" for c, s in _HOST_SHELLS]
+)
+def test_generated_hook_commands_run_in_every_host_shell(client, shell, hook_db, monkeypatch):
+    executable = _shell_executable(shell)
+    if not executable:
+        pytest.skip(f"{shell} is not available on this machine")
+    root, db, env = hook_db
+    from engraphis import hooks
+
+    # Pin the command to this checkout's hooks_cli.py even if an engraphis-hooks
+    # wrapper from another install sits next to the test interpreter.
+    monkeypatch.setattr(hooks, "_resolve_hooks_entrypoint", lambda exe: (exe, [str(HOOKS_CLI)]))
+
+    briefing = build_hook_entry(client, "briefing", python_exe=sys.executable)
+    start_payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(root)})
+    proc = _run(_shell_argv(shell, executable, briefing), start_payload, env, root)
+    assert proc.returncode == 0, proc.stderr
+    assert "offline gate before tagging" in _briefing_context(client, proc.stdout)
+
+    capture = build_hook_entry(client, "capture", python_exe=sys.executable)
+    fact = f"Decision: the {client} {shell} hook smoke must never skip the offline gate."
+    if client == "cursor":
+        stop_payload = json.dumps({
+            "hook_event_name": "afterAgentResponse", "workspace_roots": [str(root)], "text": fact,
+        })
+    else:
+        stop_payload = json.dumps({
+            "hook_event_name": "Stop", "cwd": str(root), "last_assistant_message": fact,
+        })
+    proc = _run(_shell_argv(shell, executable, capture), stop_payload, env, root)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == ""
+    conn = sqlite3.connect(str(db))
+    try:
+        stored = conn.execute(
+            "SELECT COUNT(*) FROM memories WHERE content = ?", (fact,)
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert stored == 1
+
+
+def test_hook_commands_survive_spaces_in_the_interpreter_path(tmp_path, hook_db, monkeypatch):
+    root, _db, env = hook_db
+    from engraphis import hooks
+
+    exe = Path(sys.executable)
+    linked_root = tmp_path / "py env"
+    try:
+        if _WINDOWS:
+            import _winapi  # type: ignore[import-not-found]  # Windows-only stdlib module
+
+            _winapi.CreateJunction(str(exe.parent.parent), str(linked_root))
+        else:
+            linked_root.symlink_to(exe.parent.parent, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"cannot create a directory link here ({type(exc).__name__})")
+    spaced_python = str(linked_root / exe.parent.name / exe.name)
+    monkeypatch.setattr(hooks, "_resolve_hooks_entrypoint", lambda e: (e, [str(HOOKS_CLI)]))
+    payload = json.dumps({"hook_event_name": "SessionStart", "cwd": str(root)})
+    try:
+        ran = 0
+        for client, shell in (("claude", "exec"), ("cursor", "powershell" if _WINDOWS else "sh")):
+            executable = _shell_executable(shell)
+            if not executable:
+                continue
+            entry = build_hook_entry(client, "briefing", python_exe=spaced_python)
+            proc = _run(_shell_argv(shell, executable, entry), payload, env, root)
+            assert proc.returncode == 0, proc.stderr
+            assert "offline gate" in _briefing_context(client, proc.stdout)
+            ran += 1
+        assert ran >= 1
+        # Command Code: no quoting works in every shell, so either the 8.3 short name
+        # removes the space or the installer refuses with an actionable error.
+        try:
+            entry = build_hook_entry("commandcode", "briefing", python_exe=spaced_python)
+        except ValueError as exc:
+            assert "8.3" in str(exc)
+        else:
+            assert "py env" not in entry["command"]
+            for shell in ("cmd", "bash", "powershell", "sh"):
+                executable = _shell_executable(shell)
+                if not executable:
+                    continue
+                proc = _run(_shell_argv(shell, executable, entry), payload, env, root)
+                assert proc.returncode == 0, (shell, proc.stderr)
+                assert "offline gate" in _briefing_context("commandcode", proc.stdout)
+    finally:
+        if _WINDOWS:
+            os.rmdir(str(linked_root))
+        else:
+            linked_root.unlink()
+
+
+def test_hook_process_ignores_unknown_flags_and_exits_zero(hook_db):
+    root, _db, env = hook_db
+    proc = _run(
+        [sys.executable, str(HOOKS_CLI), "briefing", "--hook-mode", "--client", "claude",
+         "--flag-from-a-future-release"],
+        json.dumps({"hook_event_name": "SessionStart", "cwd": str(root)}), env, root,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "offline gate" in _briefing_context("claude", proc.stdout)
+    assert "1 unrecognized argument" in proc.stderr
+
+
+def test_hook_process_stops_itself_at_the_internal_deadline(hook_db):
+    root, _db, env = hook_db
+    env = dict(env, ENGRAPHIS_HOOK_DEADLINE_SECONDS="0.5")
+    proc = subprocess.Popen(
+        [sys.executable, str(HOOKS_CLI), "capture", "--hook-mode"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=env, cwd=str(root),
+    )
+    try:
+        # stdin is never closed, so only the deadline can end the blocked read.
+        returncode = proc.wait(timeout=120)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        assert proc.stdin is not None and proc.stderr is not None and proc.stdout is not None
+        proc.stdin.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        proc.stderr.close()
+        proc.stdout.close()
+    assert returncode == 0
+    assert "deadline exceeded" in stderr
+
+
+def test_hook_mode_tolerates_stale_or_invalid_arguments(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    missing = tmp_path / "missing.db"
+    settings_file = tmp_path / "settings.json"
+    stop = json.dumps({"last_assistant_message": "Decision: always pin hook interpreter paths."})
+    monkeypatch.setattr("sys.stdin", io.StringIO(stop))
+    # Flags an older installer wrote (capture --client/--json) or a newer one may add.
+    assert hooks_cli_main([
+        "capture", "--hook-mode", "--client", "claude", "--json",
+        "--flag-from-a-future-release", "--db", str(missing),
+    ]) == 0
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert hooks_cli_main(["briefing", "--hook-mode", "--client", "no-such-client"]) == 0
+    assert hooks_cli_main(["no-such-subcommand", "--hook-mode"]) == 0
+    assert hooks_cli_main([
+        "install", "--client", "claude", "--settings", str(settings_file), "--hook-mode",
+    ]) == 0
+    assert not settings_file.exists()
+    assert not missing.exists()
+    assert "HF_HUB_OFFLINE" not in os.environ and "TRANSFORMERS_OFFLINE" not in os.environ
+    # Outside hook mode a typo is still a usage error.
+    with pytest.raises(SystemExit) as excinfo:
+        hooks_cli_main(["capture", "--flag-from-a-future-release"])
+    assert excinfo.value.code == 2
+    capsys.readouterr()
+
+
+def test_hook_mode_reports_only_the_exception_type(tmp_path, monkeypatch, capsys):
+    from engraphis import hooks_cli
+
+    def explode(*_args, **_kwargs):
+        raise RuntimeError("transcript text that must never reach stderr")
+
+    monkeypatch.setattr(hooks_cli, "_cmd_briefing", explode)
+    assert hooks_cli_main(["briefing", "--hook-mode"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "RuntimeError" in captured.err
+    assert "transcript text" not in captured.err
+
+
+def test_capture_without_new_candidates_never_builds_the_embedder(
+    tmp_path, monkeypatch, capsys
+):
+    from engraphis.config import settings
+
+    db = tmp_path / "dedupe.db"
+    fact = "Decision: always rotate staging credentials before a release freeze."
+    svc = MemoryService.create(str(db), embed_model=None)
+    try:
+        svc.remember(fact, workspace="acme", scope="workspace")
+    finally:
+        svc.close()
+
+    created: list[dict] = []
+    real_create = MemoryService.create
+
+    def spy_create(*args, **kwargs):
+        created.append({
+            "rerank_model": kwargs.get("rerank_model"),
+            "hf_offline": os.environ.get("HF_HUB_OFFLINE"),
+        })
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(MemoryService, "create", spy_create)
+    # Any service open would now try to load the configured neural models.
+    monkeypatch.setattr(settings, "embed_model", "sentence-transformers/all-MiniLM-L6-v2")
+    monkeypatch.setattr(settings, "rerank_model", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+    repeat = json.dumps({"hook_event_name": "Stop", "last_assistant_message": fact})
+    for extra in ([], ["--hook-mode"]):
+        monkeypatch.setattr("sys.stdin", io.StringIO(repeat))
+        assert hooks_cli_main(["capture", "--db", str(db), "--workspace", "acme", *extra]) == 0
+    assert created == []
+    report = json.loads(capsys.readouterr().out)
+    assert report["skipped_duplicates"] == 1 and report["stored_count"] == 0
+
+    # A genuinely new candidate opens the service once: offline, without a reranker.
+    monkeypatch.setattr(settings, "embed_model", "")
+    fresh = json.dumps({
+        "hook_event_name": "Stop",
+        "last_assistant_message": f"{fact}\nRoot cause: the freeze job must never skip audit logs.",
+    })
+    monkeypatch.setattr("sys.stdin", io.StringIO(fresh))
+    assert hooks_cli_main(
+        ["capture", "--db", str(db), "--workspace", "acme", "--hook-mode"]
+    ) == 0
+    assert created == [{"rerank_model": None, "hf_offline": "1"}]
+
+
+def test_rejected_passive_capture_is_not_restaged(tmp_path: Path) -> None:
+    from engraphis.hooks import candidate_content_hash, capture_may_store_new
+
+    svc = _make_service(tmp_path)
+    prose = "- Root cause: the nightly export must never run during a schema migration."
+    try:
+        first = stage_passive_capture(svc, prose, workspace="acme", repo="api")
+        assert first["stored_count"] == 1
+        svc.retire(first["stored_ids"][0], workspace="acme", repo="api", reason="rejected")
+        again = stage_passive_capture(svc, prose, workspace="acme", repo="api")
+        assert again["stored_count"] == 0
+        assert again["skipped_duplicates"] == 1
+    finally:
+        svc.close()
+    digest = candidate_content_hash(prose[2:])
+    db = str(tmp_path / "test.db")
+    assert capture_may_store_new(db, [digest], workspace="acme", repo="api") is False
+    # Same text in a sibling repo, or an unknown workspace, is still new.
+    assert capture_may_store_new(db, [digest], workspace="acme", repo="web") is True
+    assert capture_may_store_new(db, [digest], workspace="other", repo="api") is True
+
+
+@pytest.mark.parametrize(
+    "token_prefix",
+    ["ghp_\u200b", "ghp_\u00ad", "ghp_\ufeff", "gh\u200bp_", "\uff47\uff48\uff50\uff3f"],
+    ids=["zero-width-space", "soft-hyphen", "bom", "zwsp-in-prefix", "fullwidth-prefix"],
+)
+def test_invisible_or_compatibility_chars_cannot_hide_a_secret(tmp_path, token_prefix):
+    svc = _make_service(tmp_path)
+    body = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5"
+    prose = f"- Security policy: always keep {token_prefix}{body} out of deploy scripts."
+    try:
+        for dry_run in (True, False):
+            res = stage_passive_capture(svc, prose, workspace="acme", dry_run=dry_run)
+            assert res["skipped_secrets"] == 1
+            assert res["stored_count"] == 0 and res["would_store_count"] == 0
+        redacted = stage_passive_capture(svc, prose, workspace="acme", secret_mode="redact")
+        for mem_id in redacted["stored_ids"]:
+            content = svc.inspect(workspace="acme", memory_id=mem_id)["memory"]["content"]
+            assert body not in content
+            assert token_prefix not in content
+    finally:
+        svc.close()
+
+
+def test_hook_payload_with_utf8_bom_is_parsed_as_json() -> None:
+    text, meta = extract_text_from_hook_payload(
+        "\ufeff" + json.dumps({
+            "hook_event_name": "Stop",
+            "last_assistant_message": "Decision: always strip a BOM before parsing.",
+        })
+    )
+    assert meta["format"] == "json"
+    assert text == "Decision: always strip a BOM before parsing."
+
+
+def test_install_identifies_engraphis_entries_by_command_signature(tmp_path: Path) -> None:
+    nameless_legacy = {
+        "type": "command",
+        "command": '"C:\\Py\\python.exe" "C:\\site\\engraphis\\hooks_cli.py" '
+                   "briefing --hook-mode --client claude",
+    }
+    user_entries = [
+        {"type": "command", "command": "python /opt/tools/hooks_cli.py briefing --hook-mode"},
+        {"type": "command", "command": "echo engraphis-hooks finished"},
+        {"type": "command", "command": "bash ~/bin/engraphis_backup.sh capture --hook-mode"},
+    ]
+    named_legacy = {"type": "command", "name": CAPTURE_HOOK_NAME, "command": "old"}
+    cfg = tmp_path / "settings.json"
+    cfg.write_text(json.dumps({"hooks": {
+        "SessionStart": [{"matcher": "startup", "hooks": [nameless_legacy, user_entries[0]]}],
+        "Stop": [{"hooks": [user_entries[1], user_entries[2], named_legacy]}],
+    }}), encoding="utf-8")
+
+    for _ in range(2):
+        install_client_hooks("claude", cfg, python_exe="/usr/bin/python3")
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    start = data["hooks"]["SessionStart"]
+    assert len(start) == 1 and start[0]["matcher"] == "startup"
+    assert start[0]["hooks"][0]["args"][1] == "briefing"  # upgraded in place
+    assert start[0]["hooks"][1] == user_entries[0]
+    stop_entries = data["hooks"]["Stop"][0]["hooks"]
+    assert stop_entries[:2] == user_entries[1:]
+    assert len(stop_entries) == 3 and stop_entries[2]["async"] is True
+    assert BRIEFING_HOOK_NAME not in json.dumps(data)
+
+    assert uninstall_client_hooks("claude", cfg)["removed"] == 2
+    after = json.loads(cfg.read_text(encoding="utf-8"))
+    assert after["hooks"]["SessionStart"] == [{"matcher": "startup", "hooks": [user_entries[0]]}]
+    assert after["hooks"]["Stop"] == [{"hooks": user_entries[1:]}]
+
+    # Cursor's flat lists follow the same rule; its over-broad substring match is gone.
+    cursor_cfg = tmp_path / "hooks.json"
+    cursor_user = [
+        {"command": "python /other/hooks_cli.py"},
+        {"command": "notify engraphis-hooks done"},
+        {"command": "python /x/hooks_cli.py capture --hook-mode"},
+    ]
+    nameless_cursor = {
+        "command": "& 'C:\\Py\\python.exe' 'C:\\site\\engraphis\\hooks_cli.py' "
+                   "capture --hook-mode --client cursor",
+    }
+    cursor_cfg.write_text(json.dumps({"version": 1, "hooks": {
+        "afterAgentResponse": [*cursor_user, nameless_cursor],
+        "stop": [{"command": "/venv/bin/engraphis-hooks capture --hook-mode --client cursor"}],
+    }}), encoding="utf-8")
+    for _ in range(2):
+        install_client_hooks("cursor", cursor_cfg, python_exe="/usr/bin/python3")
+    cdata = json.loads(cursor_cfg.read_text(encoding="utf-8"))
+    after_response = cdata["hooks"]["afterAgentResponse"]
+    assert after_response[:3] == cursor_user and len(after_response) == 4
+    assert after_response[3]["command"].endswith("capture --hook-mode")
+    assert "stop" not in cdata["hooks"]
+    assert len(cdata["hooks"]["sessionStart"]) == 1
+    assert uninstall_client_hooks("cursor", cursor_cfg)["removed"] == 2
+    assert json.loads(cursor_cfg.read_text(encoding="utf-8"))["hooks"] == {
+        "afterAgentResponse": cursor_user,
+    }
+
+
+def test_command_code_recognizes_a_nameless_legacy_session_hook(tmp_path: Path) -> None:
+    cfg = tmp_path / "cc.json"
+    legacy = {
+        "type": "command",
+        "command": 'python "C:\\repo\\integrations\\commandcode\\session_start_hook.py"',
+    }
+    cfg.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [legacy]}]}}), encoding="utf-8")
+    res = install_client_hooks("commandcode", cfg, python_exe="/usr/bin/python3")
+    assert res["installed_events"] == ["Stop"] and res["skipped_events"] == ["SessionStart"]
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["hooks"]["SessionStart"] == [{"hooks": [legacy]}]
+
+
+def test_no_stop_removes_an_existing_engraphis_capture_hook(tmp_path: Path) -> None:
+    for client, settings_name, stop_event in (
+        ("claude", "claude.json", "Stop"),
+        ("commandcode", "cc.json", "Stop"),
+        ("cursor", "hooks.json", "afterAgentResponse"),
+    ):
+        cfg = tmp_path / settings_name
+        install_client_hooks(client, cfg, python_exe="/usr/bin/python3")
+        assert stop_event in json.loads(cfg.read_text(encoding="utf-8"))["hooks"]
+        res = install_client_hooks(client, cfg, python_exe="/usr/bin/python3", include_stop=False)
+        assert res["removed_events"] == [stop_event]
+        hooks_obj = json.loads(cfg.read_text(encoding="utf-8"))["hooks"]
+        assert stop_event not in hooks_obj
+        assert len(hooks_obj) == 1
+
+
+def test_backups_are_timestamped_per_change_and_keep_file_mode(tmp_path: Path) -> None:
+    cfg = tmp_path / "settings.json"
+    cfg.write_text("{}\n", encoding="utf-8")
+    if not _WINDOWS:
+        os.chmod(cfg, 0o640)
+    first = install_client_hooks("claude", cfg, python_exe="/usr/bin/python3")
+    unchanged = install_client_hooks("claude", cfg, python_exe="/usr/bin/python3")
+    second = install_client_hooks("claude", cfg, python_exe="/usr/bin/python3", include_stop=False)
+    third = uninstall_client_hooks("claude", cfg)
+    assert unchanged["backup"] is None and unchanged["changed"] is False
+    backups = {first["backup"], second["backup"], third["backup"]}
+    assert None not in backups and len(backups) == 3
+    assert sorted(str(p) for p in tmp_path.glob("settings.json.bak-engraphis-*")) == sorted(
+        str(b) for b in backups
+    )
+    assert Path(str(first["backup"])).read_text(encoding="utf-8") == "{}\n"
+    if not _WINDOWS:
+        assert stat.S_IMODE(cfg.stat().st_mode) == 0o640
+
+
+def test_default_settings_paths_honor_client_overrides(tmp_path: Path, capsys) -> None:
+    home = tmp_path / "home"
+    cwd = tmp_path / "repo"
+    assert default_client_settings_path("claude", home=home, environ={}) == (
+        home / ".claude" / "settings.json"
+    )
+    assert default_client_settings_path(
+        "claude", home=home, environ={"CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
+    ) == tmp_path / "cfg" / "settings.json"
+    assert default_client_settings_path("commandcode", home=home, environ={}) == (
+        home / ".commandcode" / "settings.json"
+    )
+    assert default_client_settings_path(
+        "commandcode", home=home, environ={"COMMANDCODE_SETTINGS_PATH": str(tmp_path / "c.json")}
+    ) == tmp_path / "c.json"
+    assert default_client_settings_path("cursor", home=home, cwd=cwd, environ={}) == (
+        home / ".cursor" / "hooks.json"
+    )
+    assert default_client_settings_path(
+        "cursor", home=home, cwd=cwd, project=True, environ={}
+    ) == cwd / ".cursor" / "hooks.json"
+    # --project is a Cursor-only option and is rejected before any path is touched.
+    assert hooks_cli_main(["install", "--client", "claude", "--project"]) == 1
+    assert "--project" in capsys.readouterr().err
+
+
+def test_install_refuses_a_uvx_cache_interpreter_without_force(tmp_path, monkeypatch, capsys):
+    uvx_python = str(tmp_path / ".cache" / "uv" / "archive-v0" / "abc123" / "bin" / "python")
+    assert ephemeral_python_reason(uvx_python, environ={})
+    assert ephemeral_python_reason(
+        str(tmp_path / "Local" / "uv" / "cache" / "builds-v0" / "t" / "python.exe"), environ={}
+    )
+    assert ephemeral_python_reason(
+        str(tmp_path / "custom" / "python"), environ={"UV_CACHE_DIR": str(tmp_path / "custom")}
+    )
+    assert ephemeral_python_reason(
+        str(tmp_path / ".local" / "share" / "uv" / "tools" / "engraphis" / "bin" / "python"),
+        environ={},
+    ) is None
+    assert ephemeral_python_reason(str(tmp_path / ".venv" / "bin" / "python"), environ={}) is None
+
+    monkeypatch.setattr(sys, "executable", uvx_python)
+    cfg = tmp_path / "settings.json"
+    assert hooks_cli_main(["install", "--client", "claude", "--settings", str(cfg)]) == 1
+    assert not cfg.exists()
+    assert "disposable interpreter" in capsys.readouterr().err
+    assert hooks_cli_main([
+        "install", "--client", "claude", "--settings", str(cfg), "--force",
+    ]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert any("disposable interpreter" in warning for warning in result["warnings"])
+    assert cfg.exists()
+
+
+def test_install_reports_the_database_the_hooks_will_use(tmp_path, monkeypatch, capsys):
+    from engraphis.config import settings
+
+    missing = tmp_path / "nope" / "engraphis.db"
+    monkeypatch.setattr(settings, "db_path", str(missing))
+    cfg = tmp_path / "hooks.json"
+    assert hooks_cli_main([
+        "install", "--client", "cursor", "--settings", str(cfg), "--dry-run",
+    ]) == 0
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert result["db_path"] == str(missing)
+    assert result["db_exists"] is False
+    assert "does not exist yet" in captured.err
+    assert not cfg.exists()
