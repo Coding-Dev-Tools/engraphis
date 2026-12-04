@@ -107,7 +107,7 @@ def test_stage_passive_capture_rejects_secrets_and_deduplicates(tmp_path: Path) 
         first = stage_passive_capture(
             svc, prose, workspace="acme", repo="api", secret_mode="reject", max_candidates=10
         )
-        assert first["skipped_secrets"] == 3
+        assert first["rejected_candidate_count"] == 3
         assert first["stored_count"] == 2
         assert first["skipped_duplicates"] == 0
         assert first["review_state"] == "pending"
@@ -126,7 +126,7 @@ def test_stage_passive_capture_rejects_secrets_and_deduplicates(tmp_path: Path) 
         second = stage_passive_capture(
             svc, prose, workspace="acme", repo="api", secret_mode="reject", max_candidates=10
         )
-        assert second["skipped_secrets"] == 3
+        assert second["rejected_candidate_count"] == 3
         assert second["skipped_duplicates"] == 2
         assert second["stored_count"] == 0
     finally:
@@ -140,7 +140,7 @@ def test_stage_passive_capture_redact_mode_sanitizes_and_stores(tmp_path: Path) 
         prose = f"- Security policy: never commit {tok} into repository configuration files."
         res = stage_passive_capture(svc, prose, workspace="acme", repo="api", secret_mode="redact")
         assert res["stored_count"] == 1
-        assert res["skipped_secrets"] == 0
+        assert res["rejected_candidate_count"] == 0
         insp = svc.inspect(workspace="acme", memory_id=res["stored_ids"][0])
         mem = insp["memory"]
         assert tok not in mem["content"]
@@ -332,7 +332,7 @@ def test_control_char_secret_obfuscation_bom_and_cursor_non_list(tmp_path: Path)
         obfuscated = "ghp_\x07" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5"
         prose = f"- Security policy: always keep {obfuscated} out of git."
         dry = stage_passive_capture(svc, prose, workspace="acme", secret_mode="reject", dry_run=True)
-        assert dry["skipped_secrets"] == 1
+        assert dry["rejected_candidate_count"] == 1
         assert dry["would_store_count"] == 0
     finally:
         svc.close()
@@ -856,21 +856,26 @@ def test_hook_commands_survive_spaces_in_the_interpreter_path(tmp_path, hook_db,
             assert "offline gate" in _briefing_context(client, proc.stdout)
             ran += 1
         assert ran >= 1
-        # Command Code: no quoting works in every shell, so either the 8.3 short name
-        # removes the space or the installer refuses with an actionable error.
-        try:
-            entry = build_hook_entry("commandcode", "briefing", python_exe=spaced_python)
-        except ValueError as exc:
-            assert "8.3" in str(exc)
-        else:
+        if _WINDOWS:
+            # Windows needs a bare path that cmd, PowerShell and Git Bash all accept.
+            try:
+                entry = build_hook_entry("commandcode", "briefing", python_exe=spaced_python)
+            except ValueError as exc:
+                assert "8.3" in str(exc)
+                return
             assert "py env" not in entry["command"]
-            for shell in ("cmd", "bash", "powershell", "sh"):
-                executable = _shell_executable(shell)
-                if not executable:
-                    continue
-                proc = _run(_shell_argv(shell, executable, entry), payload, env, root)
-                assert proc.returncode == 0, (shell, proc.stderr)
-                assert "offline gate" in _briefing_context("commandcode", proc.stdout)
+            shells = ("cmd", "bash", "powershell")
+        else:
+            entry = build_hook_entry("commandcode", "briefing", python_exe=spaced_python)
+            assert "py env" in entry["command"]
+            shells = ("sh", "bash")
+        for shell in shells:
+            executable = _shell_executable(shell)
+            if not executable:
+                continue
+            proc = _run(_shell_argv(shell, executable, entry), payload, env, root)
+            assert proc.returncode == 0, (shell, proc.stderr)
+            assert "offline gate" in _briefing_context("commandcode", proc.stdout)
     finally:
         if _WINDOWS:
             os.rmdir(str(linked_root))
@@ -1038,7 +1043,7 @@ def test_invisible_or_compatibility_chars_cannot_hide_a_secret(tmp_path, token_p
     try:
         for dry_run in (True, False):
             res = stage_passive_capture(svc, prose, workspace="acme", dry_run=dry_run)
-            assert res["skipped_secrets"] == 1
+            assert res["rejected_candidate_count"] == 1
             assert res["stored_count"] == 0 and res["would_store_count"] == 0
         redacted = stage_passive_capture(svc, prose, workspace="acme", secret_mode="redact")
         for mem_id in redacted["stored_ids"]:

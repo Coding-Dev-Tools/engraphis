@@ -385,7 +385,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             args,
             capture_result(
                 workspace=args.workspace, repo=args.repo, extracted=extracted,
-                skipped_secrets=blocked, dry_run=args.dry_run,
+                rejected_candidate_count=blocked, dry_run=args.dry_run,
             ),
             skipped_stop_loop=skipped_stop_loop,
         )
@@ -407,7 +407,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             args,
             capture_result(
                 workspace=args.workspace, repo=repo, extracted=extracted,
-                skipped_duplicates=len(candidates), skipped_secrets=blocked,
+                skipped_duplicates=len(candidates), rejected_candidate_count=blocked,
                 dry_run=args.dry_run,
             ),
             skipped_stop_loop=False,

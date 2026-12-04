@@ -194,7 +194,7 @@ def prepare_capture_candidates(
 ) -> tuple[list[tuple[str, str]], int, int]:
     """Extract and secret-screen the capture scan pool without touching any database.
 
-    Returns ``(candidates, extracted, skipped_secrets)`` where ``candidates`` is the
+    Returns ``(candidates, extracted, rejected_candidate_count)`` where ``candidates`` is the
     ordered ``(text, content_hash)`` list that survived secret screening. The pool is
     deliberately wider than ``max_candidates`` so duplicates cannot starve new facts.
     """
@@ -636,7 +636,7 @@ def capture_result(
     quarantined_count: int = 0,
     would_store_count: int = 0,
     skipped_duplicates: int = 0,
-    skipped_secrets: int = 0,
+    rejected_candidate_count: int = 0,
     skipped_errors: int = 0,
     review_states: Optional[Sequence[str]] = None,
     dry_run: bool = False,
@@ -657,7 +657,7 @@ def capture_result(
         "quarantined_count": quarantined_count,
         "would_store_count": would_store_count,
         "skipped_duplicates": skipped_duplicates,
-        "skipped_secrets": skipped_secrets,
+        "rejected_candidate_count": rejected_candidate_count,
         "skipped_errors": skipped_errors,
         "review_states": states,
         "review_state": review_state,
@@ -684,7 +684,7 @@ def stage_passive_capture(
     if not candidates:
         return capture_result(
             workspace=workspace, repo=repo, extracted=extracted,
-            skipped_secrets=blocked_count, dry_run=dry_run,
+            rejected_candidate_count=blocked_count, dry_run=dry_run,
         )
     existing_hashes = _existing_workspace_content_hashes(service, workspace, repo)
 
@@ -746,7 +746,7 @@ def stage_passive_capture(
         quarantined_count=quarantined_count,
         would_store_count=would_store,
         skipped_duplicates=skipped_duplicates,
-        skipped_secrets=blocked_count,
+        rejected_candidate_count=blocked_count,
         skipped_errors=skipped_errors,
         review_states=review_states,
         dry_run=dry_run,
