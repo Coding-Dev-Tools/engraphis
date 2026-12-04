@@ -483,7 +483,7 @@ def test_profile_and_json_fallbacks_follow_structured_422_reasons(monkeypatch):
     assert [c["model"] for c in calls] == ["reasoning", "auto"]
 
 
-def test_byok_cache_tag_is_hmac_not_the_key():
+def test_byok_cache_tag_is_stable_and_keeps_credentials_private():
     with LLMClient(provider="openai", model="gpt-4o-mini", api_key="sk-byok-cache-a") as a1, \
             LLMClient(provider="openai", model="gpt-4o-mini", api_key="sk-byok-cache-a") as a2, \
             LLMClient(provider="openai", model="gpt-4o-mini", api_key="sk-byok-cache-b") as b:
