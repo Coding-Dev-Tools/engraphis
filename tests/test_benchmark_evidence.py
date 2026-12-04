@@ -34,8 +34,8 @@ from eval.performance import run as run_performance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-nvidia-embedding-backend-20261129.json"
-PUBLIC_OFFLINE_SHA = "5c08c5f654eb552b3865567b7521754de7796dc15d89dea33d83222bbe510252"
+PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-nim-candidate-safety-20261204.json"
+PUBLIC_OFFLINE_SHA = "f434c144d7a3291df84f56c878067ea3979997c589ffbdc08a9841b17c63fe51"
 
 
 @pytest.fixture(scope="module")
