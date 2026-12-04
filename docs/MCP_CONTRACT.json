@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "c2a3386fee1f810e2314307a796aa6d9d983c20baa08ba547138b001636e7471",
+  "sha256": "7c6e51b6b37fce2432e45e0da4b87a04a1533965cb425dc91a9280417b47d82c",
   "surfaces": {
     "classic": [
       {
@@ -3764,7 +3764,7 @@
           "properties": {
             "advisory_triage": {
               "default": false,
-              "description": "Ask Jev to triage each conflict (advisory only).",
+              "description": "Use advisory Jev triage.",
               "title": "Advisory Triage",
               "type": "boolean"
             },
@@ -3784,7 +3784,7 @@
                 }
               ],
               "default": null,
-              "description": "Explicit public or internal classification for remote triage.",
+              "description": "Remote data must be public or internal.",
               "title": "Data Classification"
             },
             "limit": {

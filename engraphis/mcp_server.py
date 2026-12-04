@@ -4317,13 +4317,13 @@ def engraphis_conflict_review(
     repo: Annotated[Optional[str], Field(description="Optional repo.", max_length=200)] = None,
     limit: Annotated[int, Field(description="Max items.", ge=1, le=100)] = 50,
     advisory_triage: Annotated[
-        bool, Field(description="Ask Jev to triage each conflict (advisory only).")
+        bool, Field(description="Use advisory Jev triage.")
     ] = False,
     allow_remote: Annotated[
         bool, Field(description="Permit a remote Jev call for advisory triage.")
     ] = False,
     data_classification: Annotated[
-        Optional[str], Field(description="Explicit public or internal classification for remote triage.")
+        Optional[str], Field(description="Remote data must be public or internal.")
     ] = None,
 ) -> str:
     """List pending, quarantined, or conflicting memories (read-only)."""

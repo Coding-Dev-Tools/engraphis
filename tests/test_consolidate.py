@@ -828,6 +828,27 @@ def test_llm_profile_summary_remains_pending_until_human_review():
     assert profile.id not in prompt_ids
 
 
+def test_secret_profile_stays_local_even_with_an_llm():
+    from engraphis.core.consolidate import consolidate_profiles
+
+    class ForbiddenProvider:
+        def chat(self, *args, **kwargs):
+            pytest.fail("secret profile source sent to a provider")
+
+    eng, wid, rid, name = _engine_with_entity_mentions()
+    try:
+        source = eng.store.list_memories(SearchFilter(workspace_id=wid, repo_id=rid))[0]
+        eng.store.conn.execute("UPDATE memories SET sensitivity='secret' WHERE id=?", (source.id,))
+        eng.store.conn.commit()
+        report = consolidate_profiles(eng, workspace_id=wid, repo_id=rid, llm=ForbiddenProvider())
+        profile = eng.store.get_memory(report["profiles_created"][0]["id"])
+        assert profile.title == f"Profile: {name}"
+        assert profile.sensitivity == "secret"
+        assert profile.provenance.get("derived_by_llm") is not True
+    finally:
+        eng.close()
+
+
 def test_profiles_batch_all_eligible_memories(monkeypatch):
     from engraphis.core import consolidate as consolidate_module
     from engraphis.core.consolidate import consolidate_profiles

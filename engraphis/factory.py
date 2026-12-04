@@ -238,7 +238,7 @@ def create_memory_engine(
                 llm_client = LLMClient()
                 if getattr(llm_client, "has_credentials", bool(getattr(llm_client, "api_key", ""))):
                     owned.append(llm_client)
-                    query_planner = LLMQueryPlanner(llm_client)
+                    llm_query_planner = LLMQueryPlanner(llm_client)
                 else:
                     _close_quietly(llm_client)
                     if require_exact_backends:

@@ -357,6 +357,23 @@ def test_cited_prose_consent_does_not_require_remote_query_planning(monkeypatch)
         svc.close()
 
 
+def test_configured_llm_planner_cannot_run_without_remote_consent(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("query sent to the configured LLM without remote consent")
+
+    monkeypatch.setenv("ENGRAPHIS_QUERY_PLANNER", "llm")
+    monkeypatch.setattr("engraphis.llm.client.LLMClient", lambda: SimpleNamespace(
+        provider="openai", has_credentials=True, extract_json=forbidden, close=lambda: None,
+    ))
+    svc = MemoryService.create(":memory:", embed_model="", embed_dim=16)
+    try:
+        wid = svc.store.get_or_create_workspace("acme")
+        svc.engine.remember("The primary database uses SQLite.", workspace_id=wid)
+        svc.recall("Where is the packet multiplexer?", workspace="acme", planning="auto")
+    finally:
+        svc.close()
+
+
 def test_low_recall_expansion_and_budget_tuple_unpacking(monkeypatch):
     svc = MemoryService.create(":memory:", embed_model="", embed_dim=16)
     try:

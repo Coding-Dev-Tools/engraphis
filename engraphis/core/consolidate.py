@@ -2050,7 +2050,9 @@ def _build_profile_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in sources
+    ):
         prompt, prompt_info = _bounded_prose_prompt(
             sources, prefix=f"Subject: {_clean(name, 200)}",
         )

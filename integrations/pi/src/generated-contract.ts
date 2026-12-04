@@ -4,7 +4,7 @@ export const SMART_SCHEMAS = {
     "properties": {
       "advisory_triage": {
         "default": false,
-        "description": "Ask Jev to triage each conflict (advisory only).",
+        "description": "Use advisory Jev triage.",
         "title": "Advisory Triage",
         "type": "boolean"
       },
@@ -24,7 +24,7 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Explicit public or internal classification for remote triage.",
+        "description": "Remote data must be public or internal.",
         "title": "Data Classification"
       },
       "limit": {
