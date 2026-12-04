@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-team-delta-sync-20261203.json`](docs/benchmark-evidence/offline-fixtures-team-delta-sync-20261203.json) artifact. Its
+[`offline-fixtures-team-cache-privacy-20261204.json`](docs/benchmark-evidence/offline-fixtures-team-cache-privacy-20261204.json) artifact. Its
 SHA-256 is
-`a9a24193cc81524c748bfb3326a16e28455cad9c51b495a4e59c902efbdd0ee7`, also recorded in the
+`860c8435ebc277681e048d54ae8f2ed9730fdc822dfae87eaa43f0b2d765b4d4`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`c20d69060b9124adc14114c5f25d7f7a1d4f2407c46ef7fa036e91a4abffa08c`. The artifact defines
+`d2620ece94f3c3af48dba5fd7d303cd142e0471750a550a1174c01f73cbc9841`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -134,7 +134,7 @@ retrieval-quality improvement. It does not qualify browser behavior, hosted serv
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-team-delta-sync-20261203.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-team-cache-privacy-20261204.json
 ```
 
 The earlier release-review predecessors,
@@ -207,13 +207,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-team-delta-sync-20261203.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-team-cache-privacy-20261204.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-team-delta-sync-20261203.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-team-cache-privacy-20261204.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).
