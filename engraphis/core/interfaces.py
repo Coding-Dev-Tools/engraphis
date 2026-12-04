@@ -755,6 +755,15 @@ def is_secret_memory(sensitivity: Any, metadata: Any = None) -> bool:
     return effective_sensitivity(sensitivity, metadata) == "secret"
 
 
+def embedding_source_requires_locality(record: MemoryRecord) -> bool:
+    """Keep secret memories and sensitive Team cache sources out of remote embeddings."""
+    sensitivity = effective_sensitivity(record.sensitivity, record.metadata)
+    provenance = record.provenance or {}
+    return sensitivity == "secret" or (
+        sensitivity == "sensitive" and provenance.get("trust_origin") == "team_review"
+    )
+
+
 def embedding_space_fingerprint(embedder: Any) -> str:
     """Return the durable identity of one persisted embedding vector space.
 

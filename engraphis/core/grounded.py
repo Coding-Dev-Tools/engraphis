@@ -232,7 +232,7 @@ def _lexical_support(query_tokens: set[str], content_tokens: set[str]) -> float:
 
 
 def secret_source_mask(result: RecallResult, packed_chunks) -> list[bool]:
-    """Which packed sources recall marked secret, in ``packed_chunks`` order.
+    """Which packed sources require local embeddings, in ``packed_chunks`` order.
 
     ``RecallResult.source_metadata`` is projected from the stored row (see
     ``core.recall._source_safety_metadata``), so it carries the effective label.
@@ -240,10 +240,13 @@ def secret_source_mask(result: RecallResult, packed_chunks) -> list[bool]:
     source_metadata = getattr(result, "source_metadata", {})
     if not isinstance(source_metadata, dict):
         source_metadata = {}
-    return [
-        metadata_sensitivity(source_metadata.get(str(packed.id))) == "secret"
-        for packed in packed_chunks
-    ]
+    def local_only(packed) -> bool:
+        metadata = source_metadata.get(str(packed.id))
+        return isinstance(metadata, dict) and (
+            metadata.get("local_embedding_only") is True or metadata_sensitivity(metadata) == "secret"
+        )
+
+    return [local_only(packed) for packed in packed_chunks]
 
 
 def support_scores(

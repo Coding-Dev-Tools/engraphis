@@ -45,6 +45,7 @@ from engraphis.core.interfaces import (
     effective_sensitivity,
     embed_texts,
     embedder_capabilities,
+    embedding_source_requires_locality,
     embedding_space_fingerprint,
     is_remote_embedder,
     is_secret_memory,
@@ -743,15 +744,15 @@ class MemoryEngine:
                 )
                 return
 
-        # Secret rows (including legacy NULL-label rows) stay device-local: a remote
-        # embedder never receives them, so they keep no vector.
+        # Secret rows and sensitive Team cache entries stay out of remote
+        # embedding rebuilds. They remain available through local retrieval.
         remote_embedder = is_remote_embedder(self.embedder)
 
         def _rebuild_eligible(record: MemoryRecord) -> bool:
             if not inspection_eligible(record.provenance, record.metadata):
                 return False
             return not (
-                remote_embedder and is_secret_memory(record.sensitivity, record.metadata)
+                remote_embedder and embedding_source_requires_locality(record)
             )
 
         self.store.begin_embedding_rebuild(fingerprint)
@@ -3011,7 +3012,7 @@ class MemoryEngine:
             # The anchor is stored memory text: a secret one stays off remote embedders.
             for _, r in self._relatedness(
                     anchor, flt, include_invalid=True, prompt_only=prompt_only,
-                    skip_remote_embed=is_secret_memory(live[0].sensitivity, live[0].metadata)):
+                    skip_remote_embed=embedding_source_requires_locality(live[0])):
                 if r.id in seen or r.valid_to is None:
                     continue
                 history.append(r)

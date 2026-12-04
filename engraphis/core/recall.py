@@ -55,6 +55,7 @@ from engraphis.core.interfaces import (
     RetrievalPolicy,
     SearchFilter,
     embed_texts,
+    embedding_source_requires_locality,
     embedding_space_fingerprint,
     is_secret_memory,
 )
@@ -2554,6 +2555,8 @@ def _source_safety_metadata(record: MemoryRecord) -> dict:
     # Grounded support scoring keeps secret sources away from remote embedders.
     if is_secret_memory(record.sensitivity, metadata):
         out["sensitivity"] = "secret"
+    elif embedding_source_requires_locality(record):
+        out["local_embedding_only"] = True
     return out
 
 

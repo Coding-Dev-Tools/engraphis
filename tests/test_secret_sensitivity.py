@@ -313,19 +313,23 @@ def test_secret_ingest_and_grounding_do_not_invoke_optional_providers():
         engine.close()
 
 
-def test_rebuild_never_sends_secret_or_unlabelled_rows_to_a_remote_embedder(tmp_path):
+def test_rebuild_never_sends_local_only_rows_to_a_remote_embedder(tmp_path):
     path = str(tmp_path / "rebuild.db")
     store = Store(path)
     try:
         wid = store.get_or_create_workspace("acme")
 
-        def add(content: str, sensitivity: str = "normal", metadata=None) -> str:
+        def add(content: str, sensitivity: str = "normal", metadata=None, provenance=None) -> str:
             return store.add_memory(MemoryRecord(
                 id="", content=content, workspace_id=wid, scope=Scope.WORKSPACE,
-                sensitivity=sensitivity, metadata=metadata or {},
+                sensitivity=sensitivity, metadata=metadata or {}, provenance=provenance or {},
             ))
 
         normal_id = add("Public architecture note about zqxrebuildpublic queues.")
+        team_id = add("zqxrebuildsensitive handoff.", sensitivity="sensitive", provenance={
+            "source": "team-review", "trust_origin": "team_review",
+            "trusted": True, "review_state": "approved",
+        })
         secret_id = add("zqxrebuildsecretcolumn payload.", sensitivity="secret")
         meta_id = add("zqxrebuildsecretmeta payload.", metadata={"sensitivity": "confidential"})
         null_id = add("zqxrebuildsecretnull payload.")
@@ -339,10 +343,11 @@ def test_rebuild_never_sends_secret_or_unlabelled_rows_to_a_remote_embedder(tmp_
     try:
         engine._rebuild_versioned_embeddings()
         assert embedder.saw("zqxrebuildpublic")
-        for marker in ("zqxrebuildsecretcolumn", "zqxrebuildsecretmeta", "zqxrebuildsecretnull"):
+        for marker in ("zqxrebuildsecretcolumn", "zqxrebuildsecretmeta",
+                       "zqxrebuildsecretnull", "zqxrebuildsensitive"):
             assert not embedder.saw(marker)
         assert _has_vector(engine.store, normal_id)
-        for mid in (secret_id, meta_id, null_id):
+        for mid in (secret_id, meta_id, null_id, team_id):
             assert not _has_vector(engine.store, mid)
     finally:
         engine.close()
@@ -355,6 +360,11 @@ def test_recall_source_metadata_projects_the_effective_secret_label():
     secret = MemoryRecord(id="m1", content="x", sensitivity=None)
     legacy = MemoryRecord(id="m2", content="x", metadata={"sensitivity": "restricted"})
     normal = MemoryRecord(id="m3", content="x")
+    team = MemoryRecord(
+        id="m4", content="x", sensitivity="sensitive",
+        provenance={"source": "team-review", "trust_origin": "team_review", "trusted": True},
+    )
+    assert _source_safety_metadata(team)["local_embedding_only"] is True
     assert _source_safety_metadata(secret)["sensitivity"] == "secret"
     assert _source_safety_metadata(legacy)["sensitivity"] == "secret"
     assert "sensitivity" not in _source_safety_metadata(normal)
