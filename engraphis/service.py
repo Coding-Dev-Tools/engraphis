@@ -2224,6 +2224,7 @@ class MemoryService:
                 subject_key=subject_key, claim_kind=claim_kind,
                 resolve_conflicts=bool(resolve_conflicts),
                 redact_secrets=redact_secrets,
+                _skip_optional_processors=_sensitivity == "sensitive",
                 _transactional_finalizer=(
                     raise_sensitivity if _sensitivity == "sensitive" else None
                 ),
@@ -2315,8 +2316,9 @@ class MemoryService:
         (``engraphis.team_delta``), which verifies the server's approval attestation and
         repeats secret/poisoning screening first. The record keeps the server's
         ``normal``/``sensitive`` label and a ``team-review`` provenance rather than
-        claiming to be a local-agent write. Conflict resolution stays off: the Team
-        server owns supersession and sends explicit tombstones.
+        claiming to be a local-agent write. Sensitive content skips embedding and
+        optional retention supervision at cache-write time. The Team server owns
+        supersession and sends explicit tombstones.
         """
         return self.remember(
             content,

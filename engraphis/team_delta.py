@@ -302,18 +302,19 @@ def _existing_team_memories(
     workspace_id: str,
     *,
     include_retired: bool = False,
-    origin: Optional[str] = None,
+    origin: str,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Index local memories carrying ``metadata.team_memory_id``.
+    """Index attested Team cache entries carrying ``metadata.team_memory_id``.
 
     ``origin`` isolates the Team control plane that produced a row. Two origins can
     legitimately use the same ``team_memory_id``, so a tombstone from one origin must
     never retire or erase rows cached from another.
     """
     from engraphis.core.store import _loads
+    from engraphis.service import TEAM_REVIEW_SOURCE
 
     sql = (
-        "SELECT m.id, m.metadata, m.valid_to, m.expired_at, m.sensitivity, "
+        "SELECT m.id, m.metadata, m.provenance, m.valid_to, m.expired_at, m.sensitivity, "
         "r.name AS repo_name "
         "FROM memories m "
         "LEFT JOIN repos r ON r.id = m.repo_id "
@@ -327,10 +328,15 @@ def _existing_team_memories(
         meta = _loads(row["metadata"], {})
         if not isinstance(meta, dict):
             continue
-        if origin is not None:
-            row_origin = meta.get("team_origin")
-            if isinstance(row_origin, str) and row_origin.strip() and row_origin.strip() != origin:
-                continue
+        provenance = _loads(row["provenance"], {})
+        if (
+            not isinstance(provenance, dict)
+            or provenance.get("source") != TEAM_REVIEW_SOURCE
+            or provenance.get("trust_origin") != "team_review"
+            or provenance.get("trusted") is not True
+            or provenance.get("team_origin") != origin
+        ):
+            continue
         team_id = meta.get("team_memory_id")
         if isinstance(team_id, str) and team_id.strip():
             by_team_id.setdefault(team_id.strip(), []).append(

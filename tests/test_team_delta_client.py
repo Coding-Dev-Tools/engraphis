@@ -588,6 +588,58 @@ def test_pull_keeps_server_sensitivity_and_team_review_provenance(tmp_path: Path
         svc.close()
 
 
+def test_sensitive_team_cache_write_skips_optional_processors(tmp_path, monkeypatch):
+    svc = _make_service(tmp_path)
+    calls = []
+
+    class Supervisor:
+        def decide(self, *args, **kwargs):
+            calls.append("retention")
+            return None
+
+    real_embed = svc.engine.embedder.embed
+
+    def track_embed(texts):
+        calls.append("embedding")
+        return real_embed(texts)
+
+    monkeypatch.setattr(svc.engine, "retention_supervisor", Supervisor())
+    monkeypatch.setattr(svc.engine.embedder, "embed", track_embed)
+    try:
+        result = pull_team_delta(
+            svc, workspace="acme", team_url="http://127.0.0.1:8788", bearer="tok",
+            transport=lambda *args: _page([
+                _item("mem_sensitive", "The on-call handoff starts at nine.", sensitivity="sensitive"),
+            ]),
+        )
+        assert result["added"] == 1
+        assert calls == []
+        assert svc.store.conn.execute("SELECT sensitivity FROM memories").fetchone()[0] == "sensitive"
+    finally:
+        svc.close()
+
+
+def test_tombstone_leaves_a_local_row_with_matching_metadata_intact(tmp_path):
+    svc = _make_service(tmp_path)
+    origin = "http://127.0.0.1:8788"
+    try:
+        kept = svc.remember(
+            "An independent local operations note.", workspace="acme",
+            metadata={"team_memory_id": "mem_example", "team_origin": origin},
+        )["id"]
+        report = pull_team_delta(
+            svc, workspace="acme", team_url=origin, bearer="tok",
+            transport=lambda *args: _page(
+                [], tombstones=[{"memory_id": "mem_example", "kind": "erase", "sequence": 1}],
+                seq=1,
+            ),
+        )
+        assert report["tombstones_purged"] == 0
+        assert svc.store.get_memory(kept) is not None
+    finally:
+        svc.close()
+
+
 def test_repo_pull_keeps_workspace_wide_items_and_blocks_other_repos(tmp_path: Path) -> None:
     svc = _make_service(tmp_path, "repo_pull.db")
     sent: list[dict[str, Any]] = []

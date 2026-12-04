@@ -961,6 +961,7 @@ class MemoryEngine:
                  _transactional_validator: Optional[Callable[[], Optional[dict]]] = None,
                  _session_lineage_source_id: Optional[str] = None,
                  extra_neighbors: Optional[list] = None,
+                 _skip_optional_processors: bool = False,
                  redact_secrets: bool = False) -> dict:
         """Store one memory with deterministic conflict resolution.
 
@@ -1052,7 +1053,8 @@ class MemoryEngine:
         trusted_write = prompt_eligible(provenance, write_metadata)
         text = f"{title}\n{content}" if title else content
         persistent_store = not _is_memory_database_path(self.store.path)
-        if not poisoning.quarantined and persistent_store:
+        may_embed = not (poisoning.quarantined or _skip_optional_processors)
+        if may_embed and persistent_store:
             if not self.embedding_space:
                 raise RuntimeError(
                     "persistent writes require an embedder with a durable "
@@ -1069,7 +1071,7 @@ class MemoryEngine:
         # write lock so concurrent writers only serialize the fast resolve+insert step.
         # Quarantine happens before embedding: payloads retained only for inspection
         # must never consume a vector slot or become semantic retrieval candidates.
-        vec = None if poisoning.quarantined else self.embedder.embed([text])[0]
+        vec = self.embedder.embed([text])[0] if may_embed else None
 
         # Reserve SQLite's writer before neighbor discovery, after embedding. The
         # database boundary serializes independent engines/processes as well as
@@ -1131,6 +1133,7 @@ class MemoryEngine:
                     poisoning=poisoning, trusted_write=trusted_write,
                     transactional_finalizer=_transactional_finalizer,
                     defer_external_index=external_index,
+                    skip_optional_processors=_skip_optional_processors,
                     extra_neighbors=extra_neighbors,
                 )
             if external_index:
@@ -1523,6 +1526,7 @@ class MemoryEngine:
                            trusted_write: bool = True,
                            transactional_finalizer: Optional[Callable[[str], None]] = None,
                            defer_external_index: bool = False,
+                           skip_optional_processors: bool = False,
                            extra_neighbors: Optional[list] = None) -> dict:
         """The resolve→insert body of ``remember_with_resolution``. The caller holds
         ``self._write_lock`` for the whole call (atomicity of the resolve decision).
@@ -1674,6 +1678,7 @@ class MemoryEngine:
         else:
             importance, stability, retention_signal = self._retention_signal(
                 content, title=title, mtype=mtype, metadata=meta, importance=importance,
+                allow_supervisor=not skip_optional_processors,
             )
         if retention_signal:
             meta["retention_supervision"] = retention_signal
@@ -1795,9 +1800,9 @@ class MemoryEngine:
                 f"{retention_signal.get('label', 'normal')}: "
                 f"{retention_signal.get('reason', '')}"[:1000],
             )
-        if vec is None:
+        if vec is None and not skip_optional_processors:
             raise RuntimeError("non-quarantined memory was stored without an embedding")
-        if not defer_external_index:
+        if vec is not None and not defer_external_index:
             self._upsert_external_vector(mid, vec)
         if trusted_write and repo_id and scope != Scope.SESSION:
             self._link_memory_to_code(mid, content=f"{title}\n{content}", repo_id=repo_id)
@@ -1834,6 +1839,7 @@ class MemoryEngine:
         if (
             trusted_write
             and scope != Scope.SESSION
+            and not skip_optional_processors
             and self.graph_extractor is not None
             and self.graph_feeder is not None
         ):
@@ -1936,7 +1942,8 @@ class MemoryEngine:
         return out
 
     def _retention_signal(self, content: str, *, title: str, mtype: MemoryType,
-                          metadata: dict, importance: float) -> tuple[float, float, dict]:
+                          metadata: dict, importance: float,
+                          allow_supervisor: bool = True) -> tuple[float, float, dict]:
         """Apply an explicit host hint or the optional supervisor.
 
         Supervision is advisory and bounded: failures preserve today's default
@@ -1954,7 +1961,7 @@ class MemoryEngine:
                 stability=raw.get("stability"),
                 reason=str(raw.get("reason") or ""),
             )
-        elif self.retention_supervisor is not None:
+        elif allow_supervisor and self.retention_supervisor is not None:
             source = "llm"
             try:
                 decision = self.retention_supervisor.decide(
