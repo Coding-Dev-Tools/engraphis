@@ -33,6 +33,7 @@ from engraphis.llm.budget import (
     llm_result_cache,
     managed_allowance_tracker,
     managed_session_scope as _managed_session_scope,
+    ManagedScope,
 )
 
 logger = logging.getLogger("engraphis.llm")
@@ -556,7 +557,11 @@ def _managed_auth(timeout: Optional[float] = None) -> tuple[str, str]:
 def _fetch_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -> Optional[dict[str, Any]]:
     """``GET /v1/llm/usage``: the current rolling allowance. Spends no allowance."""
     budget = min(max(float(timeout), 1.0), 15.0) if timeout is not None and timeout > 0 else 10.0
+    tracker = managed_allowance_tracker()
+    scope = tracker.scope()
     token, base_url = _managed_auth(timeout=budget)
+    if tracker.scope() != scope:
+        raise _LLMProviderError(status=401)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     if http is not None:
         response = http.get(f"{base_url}/usage", headers=headers, timeout=budget)
@@ -571,15 +576,16 @@ def _fetch_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -
 
 def _refresh_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -> bool:
     tracker = managed_allowance_tracker()
+    scope = tracker.scope()
     sent_at = tracker.now()
     try:
         usage = _fetch_managed_usage(timeout=timeout, http=http)
     except Exception as exc:  # noqa: BLE001 - a failed refresh only keeps the reserve closed
         logger.debug("Managed AI LLM usage refresh failed (%s)", type(exc).__name__)
         return False
-    if usage is None:
+    if usage is None or tracker.scope() != scope:
         return False
-    tracker.record_allowance(usage, sent_at=sent_at)
+    tracker.record_allowance(usage, sent_at=sent_at, scope=scope)
     return True
 
 
@@ -820,11 +826,18 @@ class LLMClient:
             cache_ctx = (payload, scope, key)
 
         if self.provider == "managed":
+            tracker = managed_allowance_tracker()
+            request_scope = tracker.scope()
             allowed, reason = managed_admission(effective_priority, timeout=timeout, http=self._http)
             if not allowed:
                 raise _LLMProviderError(status=429, message=_MANAGED_HEADROOM_MESSAGE if reason == "headroom_reserved_for_interactive" else _MANAGED_EXHAUSTED_MESSAGE)
             managed_key, managed_url = self._resolve_managed_auth(timeout=timeout)
-            compat_kwargs: dict[str, Any] = {"api_key_override": managed_key, "base_url_override": managed_url}
+            if tracker.scope() != request_scope:
+                raise _LLMProviderError(status=401)
+            compat_kwargs: dict[str, Any] = {
+                "api_key_override": managed_key, "base_url_override": managed_url,
+                "allowance_scope": request_scope,
+            }
             if response_format is not None:
                 compat_kwargs["response_format"] = response_format
             if effective_profile is not None:
@@ -1002,6 +1015,7 @@ class LLMClient:
         base_url_override: Optional[str] = None,
         response_format: Optional[dict[str, Any]] = None,
         profile: Optional[str] = None,
+        allowance_scope: Optional[ManagedScope] = None,
     ) -> str:
         """OpenAI / OpenRouter / Managed Cloud / custom OpenAI-compatible endpoints."""
         full_messages = []
@@ -1044,8 +1058,11 @@ class LLMClient:
         # Stamp the send time: a reading from a request that left before a concurrent
         # 429 opened the breaker is stale and must not clear it.
         sent_at = managed_allowance_tracker().now() if self.provider == "managed" else None
+        post_options: dict[str, Any] = {"timeout": timeout}
+        if allowance_scope is not None:
+            post_options["allowance_scope"] = allowance_scope
         try:
-            data = self._post_json(url, body, headers, timeout=timeout)
+            data = self._post_json(url, body, headers, **post_options)
         except _LLMProviderError as exc:
             if not (
                 self.provider == "managed"
@@ -1060,13 +1077,15 @@ class LLMClient:
             logger.info("Managed AI LLM server does not support model profiles; using auto")
             body = {**body, "model": "auto", "request_key": _make_managed_request_key()}
             sent_at = managed_allowance_tracker().now()
-            data = self._post_json(url, body, headers, timeout=timeout)
+            data = self._post_json(url, body, headers, **post_options)
         if (
             self.provider == "managed"
             and isinstance(data, dict)
             and isinstance(data.get("allowance"), dict)
         ):
-            managed_allowance_tracker().record_allowance(data["allowance"], sent_at=sent_at)
+            managed_allowance_tracker().record_allowance(
+                data["allowance"], sent_at=sent_at, scope=allowance_scope,
+            )
         try:
             return data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError):
@@ -1150,6 +1169,7 @@ class LLMClient:
         headers: dict[str, str],
         *,
         timeout: Optional[float] = None,
+        allowance_scope: Optional[ManagedScope] = None,
     ) -> Any:
         """POST with retry for transient provider errors (429, 502, 503, 504)."""
         import time as _time
@@ -1180,6 +1200,7 @@ class LLMClient:
                         managed_allowance_tracker().record_exhausted(
                             next_release_at=quota_info["next_release_at"],
                             retry_after_s=quota_info["retry_after_s"],
+                            scope=allowance_scope,
                         )
                         raise _LLMProviderError(
                             status=429,

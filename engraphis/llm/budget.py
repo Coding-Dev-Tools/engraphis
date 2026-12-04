@@ -96,7 +96,10 @@ def _extract_next_release(mapping: dict[str, Any]) -> Optional[float]:
     return None
 
 
-def managed_session_scope() -> tuple[str, str, str]:
+ManagedScope = tuple[str, str, str]
+
+
+def managed_session_scope() -> ManagedScope:
     """Return a non-secret, *stable* scope tuple ``(control_url, org_id, identity)``.
 
     The scope keys the 429 circuit breaker and the LLM result cache, so it must not
@@ -113,12 +116,11 @@ def managed_session_scope() -> tuple[str, str, str]:
 
         control_url, ident = cloud_session.saved_session_scope()
         org_id = str(ident.get("organization_id") or "").strip()
-        org_id = org_id or os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
         identity = "|".join(
             str(ident.get(key) or "").strip()
             for key in ("member_id", "device_id", "token_subject")
         )
-        return (str(control_url or "").strip(), org_id, identity)
+        return (str(control_url or "").strip(), org_id, ident.get("credential_fingerprint") or identity)
     except Exception:  # noqa: BLE001
         return ("", "", "")
 
@@ -166,26 +168,29 @@ class ManagedAllowanceTracker:
 
     def __init__(
         self, *, clock: Callable[[], float] = time.time,
-        scope_fn: Callable[[], tuple[str, str, str]] = managed_session_scope,
+        scope_fn: Callable[[], ManagedScope] = managed_session_scope,
         max_entries: int = DEFAULT_MAX_TRACKER_SCOPES,
     ) -> None:
         self._clock, self._scope_fn, self._max_entries = clock, scope_fn, max(1, int(max_entries))
         self._lock = threading.RLock()
-        self._states: OrderedDict[tuple[str, str, str], _AllowanceState] = OrderedDict()
+        self._states: OrderedDict[ManagedScope, _AllowanceState] = OrderedDict()
 
     def now(self) -> float:
         """Return the tracker clock; callers stamp ``sent_at`` with it."""
         return self._clock()
 
+    def scope(self) -> ManagedScope:
+        """Capture the account scope when sending a request."""
+        return self._scope_fn()
+
     def _lookup(self) -> Optional[_AllowanceState]:
-        scope = self._scope_fn()
+        scope = self.scope()
         state = self._states.get(scope)
         if state is not None:
             self._states.move_to_end(scope)
         return state
 
-    def _state(self) -> _AllowanceState:
-        scope = self._scope_fn()
+    def _state(self, scope: ManagedScope) -> _AllowanceState:
         state = self._states.get(scope)
         if state is not None:
             self._states.move_to_end(scope)
@@ -196,7 +201,10 @@ class ManagedAllowanceTracker:
             self._states.popitem(last=False)
         return state
 
-    def record_allowance(self, allowance_dict: Any, *, sent_at: Optional[float] = None) -> None:
+    def record_allowance(
+        self, allowance_dict: Any, *, sent_at: Optional[float] = None,
+        scope: Optional[ManagedScope] = None,
+    ) -> None:
         """Apply an allowance reading from a request sent at ``sent_at`` (tracker clock)."""
         if not isinstance(allowance_dict, dict):
             return
@@ -224,7 +232,7 @@ class ManagedAllowanceTracker:
             return
         now = self._clock()
         with self._lock:
-            state = self._state()
+            state = self._state(self.scope() if scope is None else scope)
             if sent_at is not None and sent_at < state.exhausted_at:
                 # Stale: the request left before the breaker opened. Its reading may only
                 # lower the known headroom; it never clears the breaker or frees slots.
@@ -251,7 +259,10 @@ class ManagedAllowanceTracker:
             else:
                 state.exhausted_until = 0.0
 
-    def record_exhausted(self, next_release_at: Any = None, retry_after_s: Any = None) -> None:
+    def record_exhausted(
+        self, next_release_at: Any = None, retry_after_s: Any = None, *,
+        scope: Optional[ManagedScope] = None,
+    ) -> None:
         """Open the breaker after a quota 429.
 
         ``Retry-After`` is relative and immune to client/server clock skew, so it wins
@@ -267,7 +278,7 @@ class ManagedAllowanceTracker:
         else:
             target_until = now + 60.0
         with self._lock:
-            state = self._state()
+            state = self._state(self.scope() if scope is None else scope)
             state.remaining_requests = 0
             state.exhausted_until = max(state.exhausted_until, target_until)
             state.exhausted_at = now

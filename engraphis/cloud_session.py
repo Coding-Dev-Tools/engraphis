@@ -585,6 +585,14 @@ def saved_session_scope() -> Tuple[str, dict[str, str]]:
     separate control-URL, identity and entitlement reads. Never returns
     ``refresh_credential`` or tokens, makes no network call and never raises.
     """
+    direct_access = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", ""))
+    direct_org = os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
+    if direct_access and direct_org:
+        return os.environ.get("ENGRAPHIS_CLOUD_CONTROL_URL", "").strip(), {
+            "organization_id": direct_org,
+            "token_subject": "direct",
+            "credential_fingerprint": hashlib.sha256(direct_access.encode("utf-8")).hexdigest(),
+        }
     try:
         saved = _load()
     except Exception:  # noqa: BLE001 - an unreadable session is simply "nothing known yet"

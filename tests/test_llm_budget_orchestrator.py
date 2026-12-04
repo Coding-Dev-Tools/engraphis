@@ -201,6 +201,56 @@ def test_stale_success_never_clears_an_open_breaker(monkeypatch, clock):
     assert tracker.snapshot()["exhausted"] is True and tracker.snapshot()["remaining_requests"] == 0
 
 
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_inflight_completion_does_not_change_reconnected_account_allowance(
+    monkeypatch, clock, exhausted,
+):
+    _wire_managed_session(monkeypatch)
+    tracker = managed_allowance_tracker()
+    account = [_SCOPE]
+    monkeypatch.setattr(tracker, "_scope_fn", lambda: account[0])
+
+    def fake_post(url, **kwargs):
+        account[0] = (_SCOPE[0], "another_org", "another_member")
+        tracker.record_allowance({"remaining_requests": 83})
+        if exhausted:
+            return _quota_429(url, retry_after=120)
+        return _ok(url, 3)
+
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", fake_post)
+        messages = [{"role": "user", "content": "A bounded request."}]
+        if exhausted:
+            with pytest.raises(_LLMProviderError) as exc:
+                client.chat(messages)
+            assert exc.value.status == 429
+        else:
+            assert client.chat(messages) == "ok"
+
+    assert tracker.snapshot()["remaining_requests"] == 83
+    assert tracker.snapshot()["exhausted"] is False
+    account[0] = _SCOPE
+    assert tracker.snapshot()["remaining_requests"] == (0 if exhausted else 3)
+    assert tracker.snapshot()["exhausted"] is exhausted
+
+
+def test_inflight_usage_refresh_leaves_reconnected_account_allowance_untouched(
+    monkeypatch, clock,
+):
+    tracker = managed_allowance_tracker()
+    account = [_SCOPE]
+    monkeypatch.setattr(tracker, "_scope_fn", lambda: account[0])
+
+    def fetch(**kwargs):
+        account[0] = (_SCOPE[0], "another_org", "another_member")
+        tracker.record_allowance({"remaining_requests": 83})
+        return {"remaining_requests": 3}
+
+    monkeypatch.setattr(llm_client, "_fetch_managed_usage", fetch)
+    assert llm_client._refresh_managed_usage() is False
+    assert tracker.snapshot()["remaining_requests"] == 83
+
+
 def test_after_exhaustion_only_interactive_runs_until_fresh_headroom(monkeypatch, clock):
     monkeypatch.delenv("ENGRAPHIS_LLM_INTERACTIVE_RESERVE", raising=False)
     tracker = managed_allowance_tracker()
@@ -892,6 +942,22 @@ def test_byok_429_isolated_json_mode_cached_and_pooled_close_safety(monkeypatch)
     assert c1._http.is_closed is False
     close_shared_managed_llm_client()
     assert c1._http.is_closed is True and m1._http.is_closed is True and get_shared_managed_llm_client(profile="fast", default_priority="background") is not c1
+
+
+def test_managed_session_scope_uses_the_direct_credential_identity(monkeypatch):
+    from engraphis import cloud_session
+    from engraphis.llm.budget import managed_session_scope
+
+    monkeypatch.setattr(cloud_session, "_load", lambda: {"organization_id": "saved_org"})
+    monkeypatch.setenv("ENGRAPHIS_CLOUD_CONTROL_URL", "https://api.engraphis.com")
+    monkeypatch.setenv("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "direct_org")
+    monkeypatch.setenv("ENGRAPHIS_CLOUD_ACCESS_TOKEN", "fake-direct-credential-a")
+
+    scope = managed_session_scope()
+    assert scope[:2] == ("https://api.engraphis.com", "direct_org")
+    monkeypatch.setenv("ENGRAPHIS_CLOUD_ACCESS_TOKEN", "fake-direct-credential-b")
+    assert managed_session_scope()[:2] == scope[:2]
+    assert managed_session_scope() != scope
 
 
 def test_managed_session_scope_reads_identity_from_saved_session(monkeypatch):

@@ -5,6 +5,30 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- **Release order:** deploy engraphis-cloud#170 before releasing this client. Older servers
+  reject the `fast` profile and JSON `response_format` (the client retries once with `auto` and
+  plain JSON, then remembers per process; rejected requests spend no allowance) and send neither
+  `next_release_at` nor `Retry-After` on the allowance `429` (the breaker then holds 60 seconds).
+- Automatic managed extraction on ingest skips short atomic facts: text under
+  `ENGRAPHIS_LLM_EXTRACT_MIN_CHARS` characters (default `180`; `0` disables the gate) is stored
+  verbatim unless it carries structure such as lists, headings, several sentences or
+  `Decision:`/`User:` markers. Explicitly configured extractors are unaffected.
+- Background managed calls (ingest extraction) leave `ENGRAPHIS_LLM_INTERACTIVE_RESERVE` calls
+  (default `15`, clamped to `0`-`50`) of the rolling allowance for interactive chat and briefings.
+  After the allowance runs out only interactive calls run until a fresh reading shows headroom
+  again; a blocked background call re-reads `GET /v1/llm/usage` (no allowance spent) once the
+  window frees a call, at most once a minute.
+- The managed allowance `429` opens a circuit breaker until the server's `Retry-After` (or
+  `next_release_at`) instead of retrying. Managed `503`s fail fast to local processing (the server
+  already tried its failover chain), a reused `request_key` (`409`) is reported instead of retried,
+  and every deliberate retry mints a fresh key.
+- Managed requests use logical model profiles: background extraction asks for `fast`, everything
+  else `auto`. Extraction input is never trimmed: a document over the managed request limit is
+  stored as marked deterministic chunks (`extraction_fallback.reason =
+  "input_exceeds_llm_limit"`). Chat and briefing prompts are trimmed within both the character cap
+  and a 56 KiB UTF-8 byte budget; the 18,000-character briefing budget applies to managed calls
+  only.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.

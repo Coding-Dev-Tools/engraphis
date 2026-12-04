@@ -385,7 +385,7 @@ def test_managed_llm_client_authenticates_with_rotating_cloud_session(monkeypatc
 
     captured = {}
 
-    def _fake_post(self, url, body, headers, *, timeout=None):
+    def _fake_post(self, url, body, headers, *, timeout=None, allowance_scope=None):
         captured["url"] = url
         captured["body"] = body
         captured["auth"] = headers.get("Authorization")
@@ -595,6 +595,7 @@ def test_managed_provider_never_sends_byok_api_key_to_cloud(monkeypatch):
         *,
         api_key_override=None,
         base_url_override=None,
+        allowance_scope=None,
     ):
         captured["api_key_override"] = api_key_override
         captured["base_url_override"] = base_url_override
