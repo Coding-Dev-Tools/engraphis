@@ -266,6 +266,8 @@ class SentenceTransformerEmbedder:
     supports_semantic_search = True
     embedding_mode = "semantic"
     embedding_identity = "sentence_transformers"
+    # The model runs in-process; text is never sent to an endpoint.
+    is_remote = False
 
     def __init__(
         self,

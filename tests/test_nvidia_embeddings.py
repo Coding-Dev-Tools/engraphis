@@ -61,8 +61,8 @@ def _mock_httpx_client(monkeypatch, *, dim: int = 4, fail_batch: bool = False):
             return self._payload
 
     class _Client:
-        def __init__(self, **_kwargs):
-            pass
+        def __init__(self, **kwargs):
+            self.trust_env = kwargs.get("trust_env")
 
         def __enter__(self):
             return self
@@ -71,7 +71,8 @@ def _mock_httpx_client(monkeypatch, *, dim: int = 4, fail_batch: bool = False):
             return False
 
         def post(self, url, *, headers=None, json=None):
-            recorded.append({"url": url, "headers": dict(headers or {}), "json": dict(json or {})})
+            recorded.append({"url": url, "headers": dict(headers or {}), "json": dict(json or {}),
+                             "trust_env": self.trust_env})
             inputs = list((json or {}).get("input") or [])
             if fail_batch and len(inputs) > 1:
                 raise RuntimeError("simulated batch failure")
@@ -248,6 +249,7 @@ def test_nvidia_nim_self_hosted_loopback_allows_no_api_key_and_is_local(monkeypa
     assert vecs.shape == (1, 4)
     assert "Authorization" not in recorded[0]["headers"]
     assert recorded[0]["json"]["input_type"] == "passage"
+    assert recorded and all(call["trust_env"] is False for call in recorded)
 
 
 def test_nvidia_nim_rejects_non_loopback_http_and_handles_missing_key(monkeypatch):
@@ -777,7 +779,7 @@ def test_unknown_sensitivity_labels_fail_closed_as_non_exportable():
     assert is_secret_memory(None, {"sensitivity": "restricted"}) is True
     assert is_secret_memory("normal", None) is False
     assert is_secret_memory("sensitive", {"sensitivity": "normal"}) is False
-    assert is_secret_memory(None, None) is False
+    assert is_secret_memory(None, None) is True
 
 
 def test_remote_nvidia_nim_never_exfiltrates_secret_memories_on_why_correct_approve_promote_merge_or_legacy_update(
@@ -804,6 +806,7 @@ def test_remote_nvidia_nim_never_exfiltrates_secret_memories_on_why_correct_appr
             scope=Scope.REPO,
             title="Runbook step one",
             metadata={"sensitivity": "secret"},
+            resolve_conflicts=False,
         )
         m2 = svc.engine.remember(
             f"Runbook secret {secret_marker} rotation step two.",
@@ -812,6 +815,7 @@ def test_remote_nvidia_nim_never_exfiltrates_secret_memories_on_why_correct_appr
             scope=Scope.REPO,
             title="Runbook step two",
             metadata={"sensitivity": "secret"},
+            resolve_conflicts=False,
         )
         # Simulate pre-PR legacy row with sensitivity="normal" column + metadata sensitivity="secret".
         svc.store.conn.execute("UPDATE memories SET sensitivity='normal' WHERE id=?", (m1,))

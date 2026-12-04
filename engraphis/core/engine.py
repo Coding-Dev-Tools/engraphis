@@ -40,12 +40,15 @@ from engraphis.core.interfaces import (
     QueryPlanner,
     RetentionDecision,
     Scope,
+    SENSITIVITY_RANK,
     SearchFilter,
+    effective_sensitivity,
     embed_texts,
     embedder_capabilities,
     embedding_space_fingerprint,
     is_remote_embedder,
     is_secret_memory,
+    metadata_sensitivity,
     vector_index_requires_sync,
     vector_index_shares_store_transaction,
 )
@@ -151,7 +154,8 @@ BEST_EFFORT_FAILURE_WARNING_INTERVAL_SECONDS = 60.0
 
 # Sensitivity lattice: a merge keeps the *most restrictive* label of its sources, so
 # secret/sensitive content can never be laundered into a lower-sensitivity merged fact.
-_SENSITIVITY_RANK = {"normal": 0, "sensitive": 1, "secret": 2}
+# The vocabulary and its fail-closed mapping live in ``core.interfaces``.
+_SENSITIVITY_RANK = SENSITIVITY_RANK
 _SCOPE_RANK = {
     Scope.SESSION: 0,
     Scope.REPO: 1,
@@ -739,6 +743,17 @@ class MemoryEngine:
                 )
                 return
 
+        # Secret rows (including legacy NULL-label rows) stay device-local: a remote
+        # embedder never receives them, so they keep no vector.
+        remote_embedder = is_remote_embedder(self.embedder)
+
+        def _rebuild_eligible(record: MemoryRecord) -> bool:
+            if not inspection_eligible(record.provenance, record.metadata):
+                return False
+            return not (
+                remote_embedder and is_secret_memory(record.sensitivity, record.metadata)
+            )
+
         self.store.begin_embedding_rebuild(fingerprint)
         rebuilt = 0
         removed = 0
@@ -752,15 +767,6 @@ class MemoryEngine:
                 if not records:
                     break
                 after_id = records[-1].id
-                remote_embedder = is_remote_embedder(self.embedder)
-
-                def _rebuild_eligible(record: MemoryRecord) -> bool:
-                    if not inspection_eligible(record.provenance, record.metadata):
-                        return False
-                    if remote_embedder and is_secret_memory(record.sensitivity, record.metadata):
-                        return False
-                    return True
-
                 eligible = [record for record in records if _rebuild_eligible(record)]
                 excluded_ids = [
                     record.id for record in records if not _rebuild_eligible(record)
@@ -1082,14 +1088,11 @@ class MemoryEngine:
         # write lock so concurrent writers only serialize the fast resolve+insert step.
         # Quarantine happens before embedding: payloads retained only for inspection
         # must never consume a vector slot or become semantic retrieval candidates.
-        # Secret-marked memories are never transmitted to a remote embedding endpoint.
-        skip_remote_secret = (
-            is_remote_embedder(self.embedder)
-            and is_secret_memory(None, write_metadata)
-        )
+        # A secret write is never transmitted to a remote embedding endpoint; it is
+        # stored without a vector and resolved from keyed and lexical evidence only.
         vec = (
             None
-            if (poisoning.quarantined or skip_remote_secret)
+            if poisoning.quarantined or self._remote_embedding_forbidden(write_metadata)
             else embed_texts(self.embedder, [text], input_type="passage")[0]
         )
 
@@ -1270,10 +1273,7 @@ class MemoryEngine:
             mt = spec.mtype if spec.mtype is not None else mtype
             text = f"{title}\n{content}" if title else content
             evidence_source = str(spec.evidence_source or "").strip()
-            skip_remote_secret = (
-                is_remote_embedder(self.embedder)
-                and is_secret_memory(None, write_metadata)
-            )
+            local_only = self._remote_embedding_forbidden(write_metadata)
             prepared.append({
                 "content": content, "title": title, "text": text, "mtype": mt,
                 "importance": float(spec.importance or 0.0), "keywords": keywords,
@@ -1281,11 +1281,11 @@ class MemoryEngine:
                 "subject_key": str(spec.subject_key or "").strip(),
                 "claim_kind": str(spec.claim_kind or "").strip(),
                 "poisoning": poisoning,
-                "skip_remote_secret": skip_remote_secret,
+                "local_only": local_only,
                 "trusted_write": trusted_write,
                 "evidence_source": evidence_source,
             })
-            if not poisoning.quarantined and not skip_remote_secret:
+            if not poisoning.quarantined and not local_only:
                 texts.append(text)
 
         persistent_store = not _is_memory_database_path(self.store.path)
@@ -1314,7 +1314,7 @@ class MemoryEngine:
         for item in prepared:
             item["vec"] = (
                 None
-                if (item["poisoning"].quarantined or item["skip_remote_secret"])
+                if item["poisoning"].quarantined or item["local_only"]
                 else vectors_by_text[item["text"]]
             )
         # Pairwise cosine between batch siblings (vectors L2-normalized first so
@@ -1560,17 +1560,15 @@ class MemoryEngine:
         genuinely inherited from an ``Extractor``; everything else is treated as
         caller-supplied — see ``_rehome_untrusted_graph_hints``."""
         poisoning = poisoning or PoisoningDecision(False)
-        skip_remote_secret = (
-            is_remote_embedder(self.embedder)
-            and is_secret_memory(None, metadata)
-        )
+        # A secret write under a remote embedder carries no vector by design; it still
+        # resolves (keyed + lexical evidence) so a newer secret supersedes the older one.
+        local_only = self._remote_embedding_forbidden(metadata)
         decision, neighbors, conflicted_with = None, [], None
         # Untrusted records are retained as passive inspection evidence.  They may
         # not deduplicate into, invalidate, relate to, reinforce, or otherwise
         # mutate higher-trust memory; that is a trust lattice, not a detector score.
-        if (resolve_conflicts and trusted_write
-                and not poisoning.quarantined and not skip_remote_secret):
-            if vec is None:
+        if resolve_conflicts and trusted_write and not poisoning.quarantined:
+            if vec is None and not local_only:
                 raise ValueError("non-quarantined writes require an embedding")
             decision, neighbors, conflicted_with = self._resolve_against_neighbors(
                 text, vec, workspace_id=workspace_id, repo_id=repo_id,
@@ -1674,6 +1672,17 @@ class MemoryEngine:
                         # from the row snapshot.
                         self.store.add_memory(target, audit=False, commit=False)
                         exact_value_bound = True
+            incoming_sensitivity = metadata_sensitivity(metadata)
+            if incoming_sensitivity != "normal":
+                retained = self.store.get_memory(target_id)
+                if retained is not None and SENSITIVITY_RANK[incoming_sensitivity] > (
+                    SENSITIVITY_RANK[effective_sensitivity(retained.sensitivity, retained.metadata)]
+                ):
+                    self.store.conn.execute(
+                        "UPDATE memories SET sensitivity = ? WHERE id = ?",
+                        (incoming_sensitivity, target_id),
+                    )
+                    self.store.advance_memory_modified_hlc(target_id, commit=False)
             self.store.reinforce(target_id, boost=scoring.INTERACTION_BOOST["create"])
             self.store.audit("resolver", "noop", target_id, decision.reason)
             if transactional_finalizer is not None:
@@ -1745,16 +1754,10 @@ class MemoryEngine:
             # surface it (copied, not popped: consolidate.py still reads
             # metadata["provenance"]).
             provenance=dict(meta.get("provenance") or {}),
-            sensitivity=(
-                "secret"
-                if is_secret_memory(None, meta)
-                else (
-                    str(meta.get("sensitivity") or "").strip().casefold()
-                    if str(meta.get("sensitivity") or "").strip().casefold() in {"normal", "sensitive"}
-                    else "normal"
-                )
-            ),
-            embedding=None if (poisoning.quarantined or skip_remote_secret) else vec,
+            # The column follows the write's metadata label through the one
+            # fail-closed vocabulary, so Sync export and remote embedding agree.
+            sensitivity=metadata_sensitivity(meta),
+            embedding=None if poisoning.quarantined or local_only else vec,
         )
         invalidating = decision is not None and decision.op == ResolutionOp.INVALIDATE
         predecessor: Optional[MemoryRecord] = None
@@ -1838,9 +1841,10 @@ class MemoryEngine:
                 f"{retention_signal.get('label', 'normal')}: "
                 f"{retention_signal.get('reason', '')}"[:1000],
             )
-        if vec is None:
-            if not skip_remote_secret:
-                raise RuntimeError("non-quarantined memory was stored without an embedding")
+        if local_only:
+            pass  # device-local secret: deliberately vector-free in every index
+        elif vec is None:
+            raise RuntimeError("non-quarantined memory was stored without an embedding")
         elif not defer_external_index:
             self._upsert_external_vector(mid, vec)
         if trusted_write and repo_id and scope != Scope.SESSION:
@@ -1998,7 +2002,7 @@ class MemoryEngine:
                 stability=raw.get("stability"),
                 reason=str(raw.get("reason") or ""),
             )
-        elif self.retention_supervisor is not None:
+        elif self.retention_supervisor is not None and metadata_sensitivity(metadata) != "secret":
             source = "llm"
             try:
                 decision = self.retention_supervisor.decide(
@@ -2215,7 +2219,38 @@ class MemoryEngine:
         except Exception as exc:
             raise RuntimeError("vector neighbor resolution unavailable") from exc
 
-    def _resolve_against_neighbors(self, text: str, vec: np.ndarray, *, workspace_id: str,
+    def _remote_embedding_forbidden(self, metadata: Optional[dict]) -> bool:
+        """Whether this write is secret and the embedder may transmit text off-device."""
+        return is_remote_embedder(self.embedder) and metadata_sensitivity(metadata) == "secret"
+
+    def _search_resolution_lexical(
+        self, text: str, candidate_k: int, flt: SearchFilter,
+    ) -> list[tuple[str, float]]:
+        """Lexical candidate discovery for a write that deliberately has no vector.
+
+        Candidates come from the scoped lexical index and must share at least
+        ``RELATED_SIM_FLOOR`` token overlap. Each is reported at exactly that floor:
+        enough for the resolver's overlap-based duplicate/correction checks, never the
+        joint embedding evidence an unkeyed strong supersession requires.
+        """
+        hits = self.store.fts_search(text, candidate_k, filter=flt)
+        ids = [memory_id for memory_id, _ in hits if memory_id]
+        if not ids:
+            return []
+        records = self.store.get_memories(ids)
+        text_tokens = tokenize(text)
+        out: list[tuple[str, float]] = []
+        for memory_id in ids:
+            record = records.get(memory_id)
+            if record is None:
+                continue
+            overlap = jaccard(text_tokens, tokenize(f"{record.title} {record.content}"))
+            if overlap >= RELATED_SIM_FLOOR:
+                out.append((memory_id, RELATED_SIM_FLOOR))
+        return out
+
+    def _resolve_against_neighbors(self, text: str, vec: Optional[np.ndarray], *,
+                                   workspace_id: str,
                                    repo_id: Optional[str], session_id: Optional[str],
                                    scope: Scope, mtype: MemoryType, candidate_k: int,
                                    subject_key: str = "", claim_kind: str = "",
@@ -2227,6 +2262,8 @@ class MemoryEngine:
         so the caller can also evolve the neighborhood and persist a conflict repair.
         An injected-index failure uses the canonical stored-vector mirror; if that scan
         also fails, resolution aborts rather than blindly inserting overlapping truth.
+        ``vec=None`` (a secret write under a remote embedder) discovers candidates
+        lexically instead; claim-key predecessors are found either way.
 
         ``extra_neighbors`` are additional ``(similarity, MemoryRecord)`` pairs the
         caller already holds (batch siblings resolved earlier in the same transaction,
@@ -2239,9 +2276,17 @@ class MemoryEngine:
             session_id=session_id if scope == Scope.SESSION else None,
             scopes=[scope], mtypes=[mtype], valid_at=valid_at,
         )
-        hits, canonical_fallback = self._search_resolution_vectors(
-            vec, candidate_k, flt
-        )
+
+        def search(
+            search_filter: SearchFilter, *, canonical_only: bool = False,
+        ) -> tuple[list[tuple[str, float]], bool]:
+            if vec is None:
+                return self._search_resolution_lexical(text, candidate_k, search_filter), False
+            return self._search_resolution_vectors(
+                vec, candidate_k, search_filter, canonical_only=canonical_only,
+            )
+
+        hits, canonical_fallback = search(flt)
         current_fallback = False
         if not hits and valid_at is not None:
             # A candidate may be backdated before an already-recorded claim. That claim
@@ -2255,11 +2300,8 @@ class MemoryEngine:
                 session_id=session_id if scope == Scope.SESSION else None,
                 scopes=[scope], mtypes=[mtype],
             )
-            hits, canonical_fallback = self._search_resolution_vectors(
-                vec,
-                candidate_k,
-                current_filter,
-                canonical_only=canonical_fallback,
+            hits, canonical_fallback = search(
+                current_filter, canonical_only=canonical_fallback,
             )
             current_fallback = True
         neighbors = []
@@ -2298,11 +2340,8 @@ class MemoryEngine:
                 session_id=session_id if scope == Scope.SESSION else None,
                 scopes=[scope], mtypes=[mtype],
             )
-            hits, canonical_fallback = self._search_resolution_vectors(
-                vec,
-                candidate_k,
-                current_filter,
-                canonical_only=canonical_fallback,
+            hits, canonical_fallback = search(
+                current_filter, canonical_only=canonical_fallback,
             )
             current_fallback = True
             # Batch fetch new candidates
@@ -2468,19 +2507,20 @@ class MemoryEngine:
         # or transformed into benign-looking derived facts before the write path has a
         # chance to retain it safely for inspection.
         input_poisoning = assess_untrusted_payload(text, metadata=metadata)
+        can_extract = not input_poisoning.quarantined and metadata_sensitivity(metadata) != "secret"
         active_extractor = self.extractor
         auto_managed_extractor = None
         if (
             active_extractor is None
             and self._auto_extractor_factory is not None
-            and not input_poisoning.quarantined
+            and can_extract
         ):
             try:
                 auto_managed_extractor = self._auto_extractor_factory()
                 active_extractor = auto_managed_extractor
             except Exception:
                 auto_managed_extractor = None
-        if active_extractor is not None and not input_poisoning.quarantined:
+        if active_extractor is not None and can_extract:
             try:
                 facts = active_extractor.extract(text)
                 extracted = bool(facts)
@@ -2709,7 +2749,7 @@ class MemoryEngine:
         evidence is reinforced only when the caller supplies an explicit use
         signal through ``reinforce=True``.
         """
-        from engraphis.core.grounded import support_scores
+        from engraphis.core.grounded import secret_source_mask, support_scores
 
         if isinstance(max_context_tokens, bool):
             raise ValueError("max_context_tokens must be a non-negative integer")
@@ -2820,15 +2860,6 @@ class MemoryEngine:
             )[:120]
             for chunk in result.chunks
         }
-        chunk_by_id = {str(chunk.get("id") or ""): chunk for chunk in result.chunks}
-        source_metadata = getattr(result, "source_metadata", {})
-        secret_mask = [
-            is_secret_memory(
-                chunk_by_id.get(str(packed.id), {}).get("sensitivity"),
-                source_metadata.get(str(packed.id), {}) if isinstance(source_metadata, dict) else None,
-            ) or is_secret_memory(None, chunk_by_id.get(str(packed.id), {}).get("metadata"))
-            for packed in result.packed_chunks
-        ]
         per_source_support = support_scores(
             query,
             [
@@ -2836,7 +2867,7 @@ class MemoryEngine:
                 for packed in result.packed_chunks
             ],
             self.embedder,
-            secret_mask=secret_mask,
+            secret_mask=secret_source_mask(result, result.packed_chunks),
         )
         support = max(per_source_support, default=0.0)
         if not result.packed_chunks or support < floor:
@@ -2977,6 +3008,7 @@ class MemoryEngine:
         if live:
             seen = {r.id for r in live}
             anchor = f"{live[0].title} {live[0].content}"
+            # The anchor is stored memory text: a secret one stays off remote embedders.
             for _, r in self._relatedness(
                     anchor, flt, include_invalid=True, prompt_only=prompt_only,
                     skip_remote_embed=is_secret_memory(live[0].sensitivity, live[0].metadata)):
@@ -3443,7 +3475,11 @@ class MemoryEngine:
             metadata["exact_value"] = old_bound
         metadata["corrects"] = memory_id
         metadata["supersedes"] = [memory_id]
-        if is_secret_memory(old.sensitivity, old.metadata):
+        # Carry the effective label into the write itself: a legacy row may be secret
+        # by NULL column or metadata only, and the correction must neither reach a
+        # remote embedder nor reset the column to an exportable label.
+        old_sensitivity = effective_sensitivity(old.sensitivity, old.metadata)
+        if old_sensitivity == "secret":
             metadata["sensitivity"] = "secret"
         # Missing/legacy provenance must not fall through to the direct-engine trusted
         # default. A correction preserves trust only when the source was approved.
@@ -3460,20 +3496,12 @@ class MemoryEngine:
 
         def finalize_correction(new_id: str) -> None:
             self.store.advance_memory_modified_hlc(new_id, commit=False)
-            # Legacy rows can carry the secret flag in metadata only. Dropping it here
-            # would restore the column to 'normal' and make the derived memory
-            # Cloud-Sync exportable, which filters strictly on sensitivity != 'secret'.
-            effective_sensitivity = (
-                "secret"
-                if is_secret_memory(old.sensitivity, old.metadata)
-                else (old.sensitivity or "normal")
-            )
             self.store.conn.execute(
                 "UPDATE memories SET pinned=?, sensitivity=?, stability=?, access_count=?, "
                 "last_access=? WHERE id=?",
                 (
                     int(old.pinned),
-                    effective_sensitivity,
+                    old_sensitivity,
                     old.stability,
                     old.access_count,
                     old.last_access,
@@ -3640,24 +3668,19 @@ class MemoryEngine:
             }
             if (old.metadata or {}).get("proactive"):
                 metadata["proactive"] = old.metadata["proactive"]
-            if is_secret_memory(old.sensitivity, old.metadata):
+            # Same rule as correct(): approval preserves the effective label.
+            old_sensitivity = effective_sensitivity(old.sensitivity, old.metadata)
+            if old_sensitivity == "secret":
                 metadata["sensitivity"] = "secret"
 
             def finalize_approval(new_id: str) -> None:
                 self.store.advance_memory_modified_hlc(new_id, commit=False)
-                # Preserve a metadata-only secret flag so the approval cannot reset the
-                # column to 'normal' and expose the derived memory to Cloud Sync export.
-                effective_sensitivity = (
-                    "secret"
-                    if is_secret_memory(old.sensitivity, old.metadata)
-                    else (old.sensitivity or "normal")
-                )
                 self.store.conn.execute(
                     "UPDATE memories SET pinned=?, sensitivity=?, stability=?, "
                     "access_count=?, last_access=? WHERE id=?",
                     (
                         int(old.pinned),
-                        effective_sensitivity,
+                        old_sensitivity,
                         old.stability,
                         old.access_count,
                         old.last_access,
@@ -3776,6 +3799,10 @@ class MemoryEngine:
                 "trust_origin": "derived_unapproved",
             }
         )
+        # The promoted copy is a new write of the same text: keep a secret source
+        # (including a NULL-label or metadata-only one) off remote embedders.
+        if is_secret_memory(old.sensitivity, old.metadata):
+            metadata["sensitivity"] = "secret"
 
         def validate_promotion() -> Optional[dict]:
             replay = command.validate()
@@ -3793,12 +3820,13 @@ class MemoryEngine:
             promoted = self.store.get_memory(promoted_id)
             if promoted is None:
                 raise RuntimeError("promotion target was not stored")
-            # Unknown labels fail closed by outranking every known sensitivity.
+            # Effective labels are canonical; unknown labels already map to secret.
             sensitivity = max(
-                (old.sensitivity, promoted.sensitivity),
-                key=lambda value: _SENSITIVITY_RANK.get(
-                    value, len(_SENSITIVITY_RANK)
+                (
+                    effective_sensitivity(old.sensitivity, old.metadata),
+                    effective_sensitivity(promoted.sensitivity, promoted.metadata),
                 ),
+                key=_SENSITIVITY_RANK.__getitem__,
             )
             promoted_metadata = dict(promoted.metadata)
             inherited_from = promoted_metadata.get("promoted_from")
@@ -3870,8 +3898,6 @@ class MemoryEngine:
 
             command.complete(promoted_id)
 
-        if is_secret_memory(old.sensitivity, old.metadata):
-            metadata = {**metadata, "sensitivity": "secret"}
         result = self.remember_with_resolution(
             old.content,
             workspace_id=_required_memory_workspace_id(old),
@@ -3959,18 +3985,11 @@ class MemoryEngine:
 
         importance = max([record.importance or 0.0 for record in sources] + [0.5])
         pinned_any = any(record.pinned for record in sources)
-        # A source may carry its secret flag in metadata only; fold that in before the
-        # lattice so the merge cannot launder it into a lower-sensitivity label.
+        # Effective labels fold in NULL columns and metadata-only flags, so a merge
+        # cannot launder any source into a lower-sensitivity (exportable) label.
         sensitivity = max(
-            (
-                "secret"
-                if is_secret_memory(record.sensitivity, record.metadata)
-                else (record.sensitivity or "normal")
-                for record in sources
-            ),
-            key=lambda value: _SENSITIVITY_RANK.get(
-                value, len(_SENSITIVITY_RANK)
-            ),
+            (effective_sensitivity(record.sensitivity, record.metadata) for record in sources),
+            key=_SENSITIVITY_RANK.__getitem__,
         )
         trusted = all(
             provenance_is_approved(record.provenance) for record in sources
@@ -4028,8 +4047,8 @@ class MemoryEngine:
                 merge_metadata,
                 PoisoningDecision(True, reasons=("inherited_quarantine",)),
             )
-
-        if any(is_secret_memory(record.sensitivity, record.metadata) for record in sources):
+        if sensitivity == "secret":
+            # The merged text quotes secret sources: keep the write off remote embedders.
             merge_metadata["sensitivity"] = "secret"
 
         subject_keys = {record.subject_key for record in sources}

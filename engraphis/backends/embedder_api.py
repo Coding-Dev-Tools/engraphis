@@ -309,13 +309,19 @@ class ApiEmbedder:
         payload = self._build_payload(texts, input_type=resolved_input_type)
 
         try:
-            with httpx.Client(timeout=60.0) as client:
+            with httpx.Client(timeout=60.0, trust_env=self.is_remote) as client:
                 resp = client.post(
                     self._embeddings_url, headers=headers, json=payload
                 )
                 resp.raise_for_status()
                 data = resp.json()
         except Exception as exc:
+            # Splitting cannot fix a connection failure, bad credentials, or a server outage.
+            if isinstance(exc, httpx.TransportError) or (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code not in {400, 413, 422}
+            ):
+                raise RuntimeError("embedding provider could not process the request") from None
             if len(texts) == 1:
                 logger.warning(
                     "Embedding request failed (%s)",
@@ -440,7 +446,7 @@ class ApiEmbedder:
         payload = self._build_payload([text], input_type=input_type)
 
         try:
-            with httpx.Client(timeout=60.0) as client:
+            with httpx.Client(timeout=60.0, trust_env=self.is_remote) as client:
                 resp = client.post(
                     self._embeddings_url, headers=headers, json=payload
                 )

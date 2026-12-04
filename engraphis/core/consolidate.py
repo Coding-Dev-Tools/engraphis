@@ -37,6 +37,8 @@ from engraphis.core.interfaces import (
     MemoryType,
     Scope,
     SearchFilter,
+    canonical_sensitivity,
+    effective_sensitivity,
     is_secret_memory,
 )
 from engraphis.core.poisoning import (
@@ -723,10 +725,14 @@ def _derived_safety_is_current(
     """Whether a complete derived row still reflects its source safety labels."""
     from engraphis.core.engine import _SENSITIVITY_RANK
 
-    current_sensitivity = derived.sensitivity or "normal"
+    # Compare the stored column with the effective lattice so a NULL column or a
+    # metadata-only flag on the derived row itself is repaired, not trusted.
+    current_sensitivity = canonical_sensitivity(derived.sensitivity, missing="secret")
     expected_sensitivity = max(
-        [current_sensitivity] + [(source.sensitivity or "normal") for source in sources],
-        key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
+        [effective_sensitivity(derived.sensitivity, derived.metadata)] + [
+            effective_sensitivity(source.sensitivity, source.metadata) for source in sources
+        ],
+        key=_SENSITIVITY_RANK.__getitem__,
     )
     if current_sensitivity != expected_sensitivity:
         return False
@@ -1333,9 +1339,12 @@ def _inherit_safety(engine, memory_id: str, sources: list[MemoryRecord]) -> tupl
     record = engine.store.get_memory(memory_id)
     if record is None:                          # defensive: nothing to patch
         return "normal", True
+    # Effective labels are canonical: NULL columns and metadata-only flags count.
     sensitivity = max(
-        [record.sensitivity or "normal"] + [(m.sensitivity or "normal") for m in sources],
-        key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
+        [effective_sensitivity(record.sensitivity, record.metadata)] + [
+            effective_sensitivity(m.sensitivity, m.metadata) for m in sources
+        ],
+        key=_SENSITIVITY_RANK.__getitem__,
     )
     provenance = dict(record.provenance or {})
     metadata = dict(record.metadata or {})
@@ -1754,6 +1763,8 @@ def _write_digest(
     }
     metadata: dict[str, Any] = {"provenance": provenance}
     if any(is_secret_memory(m.sensitivity, m.metadata) for m in cluster):
+        # The digest quotes secret text: label the write itself so it is never sent
+        # to a remote embedder (``_inherit_safety`` only patches the row afterwards).
         metadata["sensitivity"] = "secret"
     if llm_derived:
         provenance.update({

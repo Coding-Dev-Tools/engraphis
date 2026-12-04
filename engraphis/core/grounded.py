@@ -44,7 +44,7 @@ from engraphis.core.interfaces import (
     embed_texts,
     embedder_capabilities,
     is_remote_embedder,
-    is_secret_memory,
+    metadata_sensitivity,
 )
 from engraphis.core.poisoning import detect_payload_signals, prompt_eligible
 from engraphis.core.recall import RecallResult
@@ -231,6 +231,21 @@ def _lexical_support(query_tokens: set[str], content_tokens: set[str]) -> float:
     )
 
 
+def secret_source_mask(result: RecallResult, packed_chunks) -> list[bool]:
+    """Which packed sources recall marked secret, in ``packed_chunks`` order.
+
+    ``RecallResult.source_metadata`` is projected from the stored row (see
+    ``core.recall._source_safety_metadata``), so it carries the effective label.
+    """
+    source_metadata = getattr(result, "source_metadata", {})
+    if not isinstance(source_metadata, dict):
+        source_metadata = {}
+    return [
+        metadata_sensitivity(source_metadata.get(str(packed.id))) == "secret"
+        for packed in packed_chunks
+    ]
+
+
 def support_scores(
     query: str,
     contents: list[str],
@@ -245,24 +260,23 @@ def support_scores(
     why groundedness is recomputed here rather than read off ``chunk["score"]``. The
     cosine is taken over *stopword-filtered* text, then conservatively discounted when
     a multi-term query and source share only one topic term.
+
+    ``secret_mask`` flags sources that are device-local. A remote embedder never
+    receives their text; those sources are scored on lexical evidence only.
     """
     if not contents:
         return []
     q_tokens = tokenize(query) - _QUERY_FRAMING_TERMS
     semantic_scores = [0.0] * len(contents)
-    blocked_indices = (
-        {
-            idx
-            for idx, flagged in enumerate(secret_mask)
-            if flagged and idx < len(contents)
-        }
-        if is_remote_embedder(embedder) and secret_mask is not None
+    blocked = (
+        {index for index, flagged in enumerate(secret_mask or []) if flagged}
+        if is_remote_embedder(embedder)
         else set()
     )
-    embeddable_indices = [idx for idx in range(len(contents)) if idx not in blocked_indices]
-    if embedder_capabilities(embedder)["semantic_support"] and embeddable_indices:
+    embeddable = [index for index in range(len(contents)) if index not in blocked]
+    if embedder_capabilities(embedder)["semantic_support"] and embeddable:
         filtered_query = _filtered_text(query)
-        filtered_contents = [_filtered_text(contents[idx]) for idx in embeddable_indices]
+        filtered_contents = [_filtered_text(contents[index]) for index in embeddable]
         try:
             if getattr(embedder, "supports_input_type", False):
                 query_vectors = embed_texts(embedder, [filtered_query], input_type="query")
@@ -280,8 +294,7 @@ def support_scores(
                 raise ValueError("semantic embedder returned an invalid query vector")
             query_norm = float(np.linalg.norm(query_vector))
             normalized_query_vector = query_vector / (query_norm or 1.0)
-            for pos, raw_vector in enumerate(vectors[1:]):
-                index = embeddable_indices[pos]
+            for index, raw_vector in zip(embeddable, vectors[1:]):
                 content_vector = np.asarray(raw_vector, dtype=float)
                 if (
                     content_vector.shape != normalized_query_vector.shape
@@ -442,7 +455,6 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     source_metadata = getattr(result, "source_metadata", {})
     chunks = []
     eligible_packed = []
-    secret_mask: list[bool] = []
     for packed in result.packed_chunks:
         raw = raw_by_id.get(str(packed.id))
         if raw is None or not packed.excerpt:
@@ -452,9 +464,10 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
             continue
         chunks.append({**raw, "content": packed.excerpt, "attribution": packed.attribution})
         eligible_packed.append(packed)
-        secret_mask.append(is_secret_memory(raw.get("sensitivity"), metadata))
     contents = [str(c.get("content", "")) for c in chunks]
-    per = support_scores(query, contents, embedder, secret_mask=secret_mask)
+    per = support_scores(
+        query, contents, embedder, secret_mask=secret_source_mask(result, eligible_packed),
+    )
     support = max(per) if per else 0.0
     count_answer_tokens = result.token_counter or RegexTokenCounter()
     budget_tokens = result.usage.budget_tokens if result.usage is not None else 0
@@ -511,7 +524,11 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
         **({"attribution": c["attribution"]} if c.get("attribution") else {}),
     } for i, (c, sup) in enumerate(ranked, start=1)]
 
-    if llm is not None:
+    labels = source_metadata if isinstance(source_metadata, dict) else {}
+    has_secret_sources = any(
+        metadata_sensitivity(labels.get(str(cite["id"]))) == "secret" for cite in citations
+    )
+    if llm is not None and not has_secret_sources:
         try:
             prose = _synthesize(query, citations, llm)
             stripped = (prose or "").strip()
