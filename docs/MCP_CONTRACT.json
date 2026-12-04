@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "97e704fc8c99c38a01247e862f976b617dba98dcc7fedfd54f15b3694f94c88e",
+  "sha256": "c4d99a25c81d154896c1be3112c3c4dd364da1db2f3f9eebf4caefb84a456ce2",
   "surfaces": {
     "classic": [
       {
@@ -4328,6 +4328,19 @@
               ],
               "default": null,
               "description": "Repo scope."
+            },
+            "title": {
+              "anyOf": [
+                {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "New title (no secrets)."
             },
             "workspace": {
               "default": "default",

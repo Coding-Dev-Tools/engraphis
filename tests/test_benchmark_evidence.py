@@ -34,8 +34,8 @@ from eval.performance import run as run_performance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-release-1.7.14-20261123.json"
-PUBLIC_OFFLINE_SHA = "18f4aabad8de2f448d3a2d1ebf8caaf66678a4b42b34222c8ae884a40f264da8"
+PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-smart-mcp-20261204-v2.json"
+PUBLIC_OFFLINE_SHA = "2c642f4c231d93065b771be22e839b30037c86f879709ecd033b02f15e06f918"
 
 
 @pytest.fixture(scope="module")
@@ -221,6 +221,13 @@ def test_public_docs_scope_external_numbers_and_withhold_historical_claims():
 def test_readme_makes_agent_benefits_and_visual_evidence_scannable():
     """The public overview and its visual evidence must stay wired to real assets."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    image_source = re.search(
+        r'<img src="([^"]*context-efficiency\.svg)"', readme
+    )
+    assert image_source is not None
+    assert image_source.group(1).startswith(
+        "https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/main/"
+    )
 
     for evidence in (
         "## What it provides",

@@ -508,6 +508,19 @@ export const SMART_SCHEMAS = {
         "default": null,
         "description": "Repo scope."
       },
+      "title": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "New title (no secrets)."
+      },
       "workspace": {
         "default": "default",
         "description": "Workspace.",

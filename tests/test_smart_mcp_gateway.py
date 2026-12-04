@@ -880,14 +880,46 @@ def test_conflict_review_cannot_scan_another_workspace(monkeypatch):
     assert beta["id"] not in ids
 
 
-def _contains_key(node, target_key: str) -> bool:
+_SCHEMA_MAP_CHILDREN = {
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "patternProperties",
+    "properties",
+}
+_SCHEMA_LIST_CHILDREN = {"allOf", "anyOf", "oneOf", "prefixItems"}
+_SCHEMA_SINGLE_CHILDREN = {
+    "additionalItems",
+    "additionalProperties",
+    "contains",
+    "contentSchema",
+    "else",
+    "if",
+    "items",
+    "not",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+}
+
+
+def _iter_schema_nodes(node):
+    """Walk schema-valued keywords without interpreting example/default data as schema."""
     if isinstance(node, dict):
-        if target_key in node:
-            return True
-        return any(_contains_key(val, target_key) for val in node.values())
-    if isinstance(node, list):
-        return any(_contains_key(item, target_key) for item in node)
-    return False
+        yield node
+        for keyword, value in node.items():
+            if keyword in _SCHEMA_MAP_CHILDREN and isinstance(value, dict):
+                for child in value.values():
+                    yield from _iter_schema_nodes(child)
+            elif keyword in _SCHEMA_LIST_CHILDREN and isinstance(value, list):
+                for child in value:
+                    yield from _iter_schema_nodes(child)
+            elif keyword in _SCHEMA_SINGLE_CHILDREN:
+                yield from _iter_schema_nodes(value)
+    elif isinstance(node, list):
+        for child in node:
+            yield from _iter_schema_nodes(child)
 
 
 def test_smart_mcp_tools_have_complete_descriptions_and_annotations(monkeypatch):
@@ -898,13 +930,17 @@ def test_smart_mcp_tools_have_complete_descriptions_and_annotations(monkeypatch)
     for name, tool in tools.items():
         description = (tool.description or "").strip()
         assert len(description) >= 120, f"{name} description is too terse ({len(description)} chars)"
-        assert not _contains_key(tool.inputSchema, "title"), (
-            f"{name} inputSchema should not carry redundant Pydantic title fields"
-        )
+        for schema_node in _iter_schema_nodes(tool.inputSchema or {}):
+            assert "title" not in schema_node, (
+                f"{name} schema node should not carry a redundant Pydantic title annotation"
+            )
         properties = (tool.inputSchema or {}).get("properties", {})
         for param_name, param_schema in properties.items():
             param_desc = (param_schema.get("description") or "").strip()
             assert param_desc, f"{name}.{param_name} is missing a parameter description"
+
+        if name == "engraphis_update_memory":
+            assert "title" in properties, "the public title parameter must remain in the schema"
 
         ann = tool.annotations
         assert ann is not None, f"{name} is missing MCP tool annotations"

@@ -3239,10 +3239,9 @@ class ActionSpec:
 
 
 _SMART_SESSION_PROTOCOL = (
-    "Use Engraphis for scoped memory. Start engraphis_session and carry session_id. "
-    "Use recall_context before asking, get_memory by ID, conflict_review for pending/quarantined. "
-    "Write via remember; edit metadata via update_memory (no secrets/scratch). "
-    "Call discover_actions before execute_read/execute_action. End with handoff."
+    "Scoped memory: start engraphis_session; carry ID. Recall before asking; fetch by ID; "
+    "review conflicts. Remember facts; update metadata only. No secrets/scratch. "
+    "Discover actions before use; hand off."
 )
 
 _CAPABILITY_SECRET = secrets.token_bytes(32)
@@ -3896,13 +3895,53 @@ def _record_gateway_execution(
         logger.info("smart MCP telemetry receipt was unavailable")
 
 
+_SCHEMA_MAPPING_KEYWORDS = frozenset(
+    {"$defs", "definitions", "dependentSchemas", "patternProperties", "properties"}
+)
+_SCHEMA_KEYWORDS = frozenset(
+    {
+        "additionalItems",
+        "additionalProperties",
+        "contains",
+        "contentSchema",
+        "else",
+        "if",
+        "items",
+        "not",
+        "propertyNames",
+        "then",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+    }
+)
+_SCHEMA_LIST_KEYWORDS = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+
+
 def _strip_schema_titles(node: Any) -> Any:
-    """Drop Pydantic's redundant auto-generated 'title' keys from Smart inputSchema."""
-    if isinstance(node, dict):
-        return {k: _strip_schema_titles(v) for k, v in node.items() if k != "title"}
-    if isinstance(node, list):
-        return [_strip_schema_titles(item) for item in node]
-    return node
+    """Drop schema title annotations without changing property or instance names."""
+    if not isinstance(node, dict):
+        return node
+
+    result: dict[str, Any] = {}
+    for key, value in node.items():
+        if key == "title":
+            continue
+        if key in _SCHEMA_MAPPING_KEYWORDS and isinstance(value, dict):
+            result[key] = {
+                name: _strip_schema_titles(schema) for name, schema in value.items()
+            }
+        elif key in _SCHEMA_LIST_KEYWORDS and isinstance(value, list):
+            result[key] = [_strip_schema_titles(schema) for schema in value]
+        elif key in _SCHEMA_KEYWORDS:
+            if isinstance(value, dict):
+                result[key] = _strip_schema_titles(value)
+            elif isinstance(value, list) and key == "items":
+                result[key] = [_strip_schema_titles(schema) for schema in value]
+            else:
+                result[key] = value
+        else:
+            result[key] = value
+    return result
 
 
 class _SmartFastMCP(_WorkerFastMCP):
