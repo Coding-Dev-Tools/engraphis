@@ -50,7 +50,9 @@ class LLMRetentionSupervisor:
         self.llm = llm
 
     def decide(self, content: str, *, title: str = "", mtype: MemoryType,
-               metadata: Optional[dict] = None) -> RetentionDecision:
+               metadata: Optional[dict] = None) -> Optional[RetentionDecision]:
+        if not remote_processing_allowed("normal", metadata):
+            return None
         owned = self.llm is None
         llm = self.llm
         if llm is None:

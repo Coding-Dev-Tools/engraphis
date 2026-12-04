@@ -40,7 +40,11 @@ import numpy as np
 
 from engraphis.core.context import RegexTokenCounter, _starts_with_title
 from engraphis.core.interfaces import LLM, embedder_capabilities
-from engraphis.core.poisoning import detect_payload_signals, prompt_eligible
+from engraphis.core.poisoning import (
+    detect_payload_signals,
+    prompt_eligible,
+    remote_processing_allowed,
+)
 from engraphis.core.recall import RecallResult
 from engraphis.core.textutil import jaccard, tokenize
 
@@ -60,28 +64,36 @@ _LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _SYNTHESIS_MODES = frozenset({"strict_extract", "cited_prose"})
 _JEV_BORDERLINE_FLOOR = 0.18
 _JEV_BORDERLINE_CEILING = 0.45
-# Only these labels may cross a remote (Jev/LLM) boundary. Anything else, including
-# unrecognized labels, fails closed.
-_REMOTE_SAFE_SENSITIVITIES = frozenset({"", "normal", "sensitive"})
+_REMOTE_CLASSIFICATIONS = frozenset({"public", "internal"})
 
 
-def _jev_remote_sources_allowed(
+def _remote_sources_allowed(
     chunks: list[dict], source_metadata: Optional[dict] = None,
 ) -> bool:
-    """Whether every candidate chunk is safe to send to a remote adviser."""
+    """Whether every chunk may be sent to a remote synthesiser or adviser.
+
+    The label comes from the recall projection (``source_metadata``), falling back to a
+    chunk-level label; a chunk with no label at all is treated as ``secret``.
+    """
     src_meta_map = source_metadata if isinstance(source_metadata, dict) else {}
     for chunk in chunks:
-        metadata = chunk.get("metadata")
         src_meta = src_meta_map.get(str(chunk.get("id") or ""))
-        labels = [chunk.get("sensitivity")]
-        if isinstance(metadata, dict):
-            labels.append(metadata.get("sensitivity"))
-        if isinstance(src_meta, dict):
-            labels.append(src_meta.get("sensitivity"))
-        for label in labels:
-            if str(label or "").strip().casefold() not in _REMOTE_SAFE_SENSITIVITIES:
-                return False
+        src_meta = src_meta if isinstance(src_meta, dict) else {}
+        label = src_meta.get("sensitivity", chunk.get("sensitivity"))
+        if not remote_processing_allowed(label, chunk.get("metadata")):
+            return False
+        if "sensitivity" in chunk and not remote_processing_allowed(chunk["sensitivity"]):
+            return False
     return True
+
+
+def _entailment_available(
+    decision_backend, allow_remote: bool, data_classification: Optional[str],
+) -> bool:
+    """Whether a cited_prose answer could be verified at all (decided before any LLM call)."""
+    return (decision_backend is not None and allow_remote is True
+            and data_classification in _REMOTE_CLASSIFICATIONS
+            and getattr(decision_backend, "is_available", True) is True)
 
 
 _QUERY_FRAMING_TERMS = {
@@ -444,11 +456,15 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
                           synthesis_mode: str = "strict_extract",
                           decision_backend=None,
                           allow_remote: bool = False,
-                          data_classification: str = "internal") -> GroundedAnswer:
+                          data_classification: Optional[str] = None,
+                          diagnostics: bool = False) -> GroundedAnswer:
     """Turn a ``RecallResult`` into a grounded answer or an abstain.
 
     Deterministic and offline unless an ``LLM`` is injected. Never raises on LLM
-    failure — it degrades to the extractive answer.
+    failure — it degrades to the extractive answer. Synthesis never receives a source
+    whose sensitivity label does not permit remote processing, and ``cited_prose``
+    calls the LLM only when Jev entailment can verify the result. The borderline
+    support probe is opt-in telemetry and runs only with ``diagnostics``.
     """
     try:
         min_support = float(min_support)
@@ -488,11 +504,13 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     count_answer_tokens = result.token_counter or RegexTokenCounter()
     budget_tokens = result.usage.budget_tokens if result.usage is not None else 0
     advisory_support: Optional[dict] = None
-    if (chunks and decision_backend is not None and allow_remote is True
-            and data_classification in {"public", "internal"}
+    # Telemetry only (it never changes the verdict), so it costs no Jev call or latency
+    # unless the caller asked for diagnostics.
+    if (diagnostics is True and chunks and decision_backend is not None
+            and _entailment_available(decision_backend, allow_remote, data_classification)
             and min_support <= _JEV_BORDERLINE_CEILING
             and _JEV_BORDERLINE_FLOOR <= support < _JEV_BORDERLINE_CEILING
-            and _jev_remote_sources_allowed(chunks, source_metadata=source_metadata)):
+            and _remote_sources_allowed(chunks, source_metadata=source_metadata)):
         top_index = max(range(len(per)), key=lambda idx: per[idx])
         try:
             jev_res = decision_backend.verify_grounded_support_result(
@@ -576,73 +594,41 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     } for i, (c, sup) in enumerate(ranked, start=1)]
 
     if llm is not None:
-        try:
-            prose = (
-                _synthesize_cited_prose(query, citations, llm)
-                if mode == "cited_prose"
-                else _synthesize(query, citations, llm)
+        # Decide before any synthesis call. The LLM may be remote, so a source whose
+        # label does not permit remote processing (missing/unknown labels included)
+        # never reaches it, in either mode; and cited_prose is only worth a call when
+        # its mandatory Jev entailment check can actually run.
+        if not _remote_sources_allowed(citations, source_metadata=source_metadata):
+            synthesis_block = "secret_source_blocked"
+        elif mode == "cited_prose" and not _entailment_available(
+                decision_backend, allow_remote, data_classification):
+            synthesis_block = "entailment_required"
+        else:
+            synthesis_block = ""
+        if synthesis_block:
+            blocked = {
+                "status": "fallback", "supported": None, "confidence": None,
+                "support_probability": None, "fallback_reason": synthesis_block,
+            }
+            if advisory_support is None:
+                advisory_support = {}
+                recall_metadata["advisory_support"] = advisory_support
+            advisory_support["synthesis_entailment"] = blocked
+        else:
+            accepted_prose = _synthesis_result(
+                query, citations, llm, mode=mode, budget_tokens=budget_tokens,
+                count_answer_tokens=count_answer_tokens, decision_backend=decision_backend,
+                data_classification=data_classification, recall_metadata=recall_metadata,
             )
-            stripped = (prose or "").strip()
-            if stripped == ABSTAIN_SENTINEL:
+            if accepted_prose == ABSTAIN_SENTINEL:
                 return GroundedAnswer(grounded=False, abstained=True, support=support,
                                       reason="synthesiser judged the sources insufficient",
                                       **recall_metadata)
-            answer_tokens = count_answer_tokens(stripped)
-            if stripped and answer_tokens <= budget_tokens:
-                if mode == "strict_extract":
-                    # Markers alone are not evidence: an LLM can write "Invented fact [1]".
-                    # Accept only complete, citation-specific evidence units; otherwise
-                    # return extractive evidence with every condition intact.
-                    accepted = _synthesis_is_source_bounded(stripped, citations)
-                else:
-                    accepted = _cited_prose_is_valid(stripped, len(citations))
-                    if accepted:
-                        cited_nums = {int(m) for m in _CITE_RE.findall(stripped)}
-                        cited_chunks = [c for c in citations if c["n"] in cited_nums]
-                        if not _jev_remote_sources_allowed(cited_chunks, source_metadata=source_metadata):
-                            entail_info = {
-                                "status": "fallback", "supported": None, "confidence": None,
-                                "support_probability": None, "fallback_reason": "secret_source_blocked",
-                            }
-                            accepted = False
-                        elif (decision_backend is not None and allow_remote is True
-                                and data_classification in {"public", "internal"}):
-                            cited_evidence = "\n".join(
-                                f"[{c['n']}] {_citation_evidence(c)}"
-                                for c in cited_chunks
-                            )
-                            entail = decision_backend.verify_grounded_support_result(
-                                stripped, cited_evidence, allow_remote=True,
-                                data_classification=data_classification, timeout_s=2.5,
-                            )
-                            entail_info = {
-                                "status": entail.status, "confidence": entail.confidence,
-                                "supported": entail.value if isinstance(entail.value, bool) else None,
-                                "support_probability": entail.support_probability,
-                                "fallback_reason": entail.fallback_reason,
-                            }
-                            accepted = bool(
-                                entail.status == "decision" and entail.value is True
-                                and (entail.confidence or 0.0) > 0.5
-                            )
-                        else:
-                            entail_info = {
-                                "status": "fallback", "supported": None, "confidence": None,
-                                "support_probability": None, "fallback_reason": "entailment_required",
-                            }
-                            accepted = False
-                        if advisory_support is None:
-                            advisory_support = {"synthesis_entailment": entail_info}
-                            recall_metadata["advisory_support"] = advisory_support
-                        else:
-                            advisory_support["synthesis_entailment"] = entail_info
-                if accepted:
-                    recall_metadata["usage"]["answer_tokens"] = answer_tokens
-                    return GroundedAnswer(answer=stripped, grounded=True, abstained=False,
-                                          support=support, synthesized=True,
-                                          citations=citations, **recall_metadata)
-        except Exception:
-            pass  # any LLM failure -> fall through to the deterministic answer
+            if accepted_prose:
+                recall_metadata["usage"]["answer_tokens"] = count_answer_tokens(accepted_prose)
+                return GroundedAnswer(answer=accepted_prose, grounded=True, abstained=False,
+                                      support=support, synthesized=True,
+                                      citations=citations, **recall_metadata)
 
     extractive = _extractive_answer(citations)
     answer_tokens = count_answer_tokens(extractive)
@@ -656,6 +642,54 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
     return GroundedAnswer(answer=extractive, grounded=True,
                           abstained=False, support=support, synthesized=False,
                           citations=citations, **recall_metadata)
+
+
+def _synthesis_result(query: str, citations: list[dict], llm: LLM, *, mode: str,
+                      budget_tokens: int, count_answer_tokens, decision_backend,
+                      data_classification: Optional[str], recall_metadata: dict) -> str:
+    """Accepted synthesized prose, ``ABSTAIN_SENTINEL``, or ``""`` for the extractive answer.
+
+    Callers have already cleared every citation for remote processing and, for
+    ``cited_prose``, confirmed that entailment can run. Never raises: any LLM or
+    adviser failure degrades to the deterministic answer.
+    """
+    try:
+        prose = (_synthesize_cited_prose(query, citations, llm) if mode == "cited_prose"
+                 else _synthesize(query, citations, llm))
+        stripped = (prose or "").strip()
+        if stripped == ABSTAIN_SENTINEL:
+            return ABSTAIN_SENTINEL
+        if not stripped or count_answer_tokens(stripped) > budget_tokens:
+            return ""
+        if mode == "strict_extract":
+            # Markers alone are not evidence: an LLM can write "Invented fact [1]".
+            # Accept only complete, citation-specific evidence units; otherwise
+            # return extractive evidence with every condition intact.
+            return stripped if _synthesis_is_source_bounded(stripped, citations) else ""
+        if not _cited_prose_is_valid(stripped, len(citations)):
+            return ""
+        cited_nums = {int(m) for m in _CITE_RE.findall(stripped)}
+        cited_evidence = "\n".join(
+            f"[{c['n']}] {_citation_evidence(c)}" for c in citations if c["n"] in cited_nums
+        )
+        entail = decision_backend.verify_grounded_support_result(
+            stripped, cited_evidence, allow_remote=True,
+            data_classification=data_classification, timeout_s=2.5,
+        )
+        advisory = recall_metadata.get("advisory_support")
+        if advisory is None:
+            advisory = recall_metadata["advisory_support"] = {}
+        advisory["synthesis_entailment"] = {
+            "status": entail.status, "confidence": entail.confidence,
+            "supported": entail.value if isinstance(entail.value, bool) else None,
+            "support_probability": entail.support_probability,
+            "fallback_reason": entail.fallback_reason,
+        }
+        accepted = (entail.status == "decision" and entail.value is True
+                    and (entail.confidence or 0.0) > 0.5)
+        return stripped if accepted else ""
+    except Exception:
+        return ""  # any LLM failure -> fall through to the deterministic answer
 
 
 def _extractive_answer(citations: list[dict]) -> str:

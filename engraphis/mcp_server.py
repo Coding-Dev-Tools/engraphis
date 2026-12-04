@@ -1118,7 +1118,8 @@ def engraphis_recall_context(
     name="engraphis_recall_grounded",
     annotations={"title": "Grounded recall (cited answer, or abstain)",
                  "readOnlyHint": False, "destructiveHint": False,
-                 "idempotentHint": False, "openWorldHint": False},
+                 # allow_remote may reach a remote Jev endpoint for entailment.
+                 "idempotentHint": False, "openWorldHint": True},
 )
 def engraphis_recall_grounded(
     query: Annotated[str, Field(description="The question to answer from memory, in natural "
@@ -1172,8 +1173,13 @@ def engraphis_recall_grounded(
         ge=2, le=1_000_000)] = None,
     synthesis_mode: Annotated[str, Field(
         description="strict_extract copies verbatim cited source units; cited_prose allows "
-                    "concise multi-source prose where every sentence cites [n].",
+                    "concise multi-source prose where every sentence cites [n], accepted only "
+                    "after remote Jev entailment (needs allow_remote).",
         pattern="^(strict_extract|cited_prose)$")] = "strict_extract",
+    allow_remote: Annotated[StrictBool, Field(
+        description="Per-call remote consent; requires a data classification.")] = False,
+    data_classification: Annotated[Optional[str], Field(
+        description="public or internal; required for remote Jev.", max_length=16)] = None,
 ) -> str:
     """Answer a question *strictly from* stored memories, with citations — or abstain.
 
@@ -1186,6 +1192,9 @@ def engraphis_recall_grounded(
     When ``degraded_mode`` is true, its feature-hashing fallback is treated as lexical-only:
     semantic vector retrieval and semantic cosine support are disabled.
     With ``synthesize=True``, configured LLM prose is accepted only when citations hold.
+    A source whose sensitivity does not permit remote processing is never sent to the
+    LLM. ``cited_prose`` calls the LLM only with ``allow_remote`` and a public/internal
+    classification, so Jev can verify entailment; otherwise the answer stays extractive.
     Every resolved call attempts to append a privacy-safe receipt (including abstentions), and a
     grounded answer reinforces cited memories. A structurally invalid receipt chain is reported
     in ``receipt_warning`` without turning the completed answer into an API failure.
@@ -1214,6 +1223,7 @@ def engraphis_recall_grounded(
                 response_mode=response_mode,
                 diagnostics=diagnostics, planning=planning, mtype_limits=mtype_limits,
                 min_support=min_support, llm=llm, synthesis_mode=synthesis_mode,
+                allow_remote=allow_remote, data_classification=data_classification,
             )
             payload = _apply_response_budget(payload, max_response_tokens)
             return _ok(payload)
@@ -4313,8 +4323,8 @@ def engraphis_conflict_review(
         bool, Field(description="Permit a remote Jev call for advisory triage.")
     ] = False,
     data_classification: Annotated[
-        str, Field(description="Data classification: public, internal, or secret.")
-    ] = "internal",
+        Optional[str], Field(description="Explicit public or internal classification for remote triage.")
+    ] = None,
 ) -> str:
     """List pending, quarantined, or conflicting memories (read-only)."""
     try:

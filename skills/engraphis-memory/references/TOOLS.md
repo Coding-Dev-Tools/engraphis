@@ -220,6 +220,9 @@ extractive; optional LLM synthesis is accepted only when its claims remain cited
 - `synthesize (bool, false)`: ask a configured LLM for cited prose; falls back safely.
 - `synthesis_mode (str, "strict_extract")`: `strict_extract` copies verbatim cited source units;
   `cited_prose` permits concise cited prose only when verified by Jev entailment.
+- `allow_remote (bool, false)` and `data_classification (str, None)`: per-call consent that
+  `cited_prose` needs; without it the LLM is not called and the answer stays extractive. Sources
+  not explicitly labelled `normal` or `sensitive` never reach synthesis in either mode.
 
 Returns `{query, grounded, abstained, answer, support, reason, synthesized, citations:[{n, id,
 title, content, score, support, provenance}]}`. When `grounded` is false, `answer` is empty and

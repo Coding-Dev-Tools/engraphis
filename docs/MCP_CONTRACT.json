@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "a31e1904b8a0bc9f948a9ef8ad2caf2cf3d58760080625cb28e71916e37552ae",
+  "sha256": "c2a3386fee1f810e2314307a796aa6d9d983c20baa08ba547138b001636e7471",
   "surfaces": {
     "classic": [
       {
@@ -2127,13 +2127,19 @@
         "annotations": {
           "destructiveHint": false,
           "idempotentHint": false,
-          "openWorldHint": false,
+          "openWorldHint": true,
           "readOnlyHint": false,
           "title": "Grounded recall (cited answer, or abstain)"
         },
-        "description": "Answer a question *strictly from* stored memories, with citations \u2014 or abstain.\n\nUnlike ``engraphis_recall`` (which returns memories and leaves synthesis to you),\nthis returns an answer assembled only from the retrieved memories, each claim tied\nto a ``[n]`` citation, and \u2014 crucially \u2014 refuses to answer when nothing in scope\nactually supports the query (``grounded: false``). Use it when you want a grounded,\nnon-hallucinated answer and would rather get \"insufficient evidence\" than a guess.\nThe deterministic default never introduces a claim that is not in a cited memory.\nWhen ``degraded_mode`` is true, its feature-hashing fallback is treated as lexical-only:\nsemantic vector retrieval and semantic cosine support are disabled.\nWith ``synthesize=True``, configured LLM prose is accepted only when citations hold.\nEvery resolved call attempts to append a privacy-safe receipt (including abstentions), and a\ngrounded answer reinforces cited memories. A structurally invalid receipt chain is reported\nin ``receipt_warning`` without turning the completed answer into an API failure.\n\nReturns:\n    str: JSON ``{\"query\",\"grounded\",\"abstained\",\"answer\",\"support\",\"reason\",\n    \"degraded_mode\",\"semantic_support\",\"embedding_mode\",\n    \"synthesized\":false,\"citations\":[{\"n\",\"id\",\"title\",\"content\",\"score\",\"support\",\n    \"provenance\"}]}``. When ``grounded`` is false, ``answer`` is empty and ``reason``\n    explains why (insufficient evidence, or unknown workspace/repo).",
+        "description": "Answer a question *strictly from* stored memories, with citations \u2014 or abstain.\n\nUnlike ``engraphis_recall`` (which returns memories and leaves synthesis to you),\nthis returns an answer assembled only from the retrieved memories, each claim tied\nto a ``[n]`` citation, and \u2014 crucially \u2014 refuses to answer when nothing in scope\nactually supports the query (``grounded: false``). Use it when you want a grounded,\nnon-hallucinated answer and would rather get \"insufficient evidence\" than a guess.\nThe deterministic default never introduces a claim that is not in a cited memory.\nWhen ``degraded_mode`` is true, its feature-hashing fallback is treated as lexical-only:\nsemantic vector retrieval and semantic cosine support are disabled.\nWith ``synthesize=True``, configured LLM prose is accepted only when citations hold.\nA source whose sensitivity does not permit remote processing is never sent to the\nLLM. ``cited_prose`` calls the LLM only with ``allow_remote`` and a public/internal\nclassification, so Jev can verify entailment; otherwise the answer stays extractive.\nEvery resolved call attempts to append a privacy-safe receipt (including abstentions), and a\ngrounded answer reinforces cited memories. A structurally invalid receipt chain is reported\nin ``receipt_warning`` without turning the completed answer into an API failure.\n\nReturns:\n    str: JSON ``{\"query\",\"grounded\",\"abstained\",\"answer\",\"support\",\"reason\",\n    \"degraded_mode\",\"semantic_support\",\"embedding_mode\",\n    \"synthesized\":false,\"citations\":[{\"n\",\"id\",\"title\",\"content\",\"score\",\"support\",\n    \"provenance\"}]}``. When ``grounded`` is false, ``answer`` is empty and ``reason``\n    explains why (insufficient evidence, or unknown workspace/repo).",
         "inputSchema": {
           "properties": {
+            "allow_remote": {
+              "default": false,
+              "description": "Per-call remote consent; requires a data classification.",
+              "title": "Allow Remote",
+              "type": "boolean"
+            },
             "as_of": {
               "anyOf": [
                 {
@@ -2152,6 +2158,20 @@
               "description": "fixed preserves the legacy pool; adaptive is profile-aware and opt-in.",
               "title": "Candidate Depth",
               "type": "string"
+            },
+            "data_classification": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "public or internal; required for remote Jev.",
+              "title": "Data Classification"
             },
             "diagnostics": {
               "default": false,
@@ -2296,7 +2316,7 @@
             },
             "synthesis_mode": {
               "default": "strict_extract",
-              "description": "strict_extract copies verbatim cited source units; cited_prose allows concise multi-source prose where every sentence cites [n].",
+              "description": "strict_extract copies verbatim cited source units; cited_prose allows concise multi-source prose where every sentence cites [n], accepted only after remote Jev entailment (needs allow_remote).",
               "pattern": "^(strict_extract|cited_prose)$",
               "title": "Synthesis Mode",
               "type": "string"
@@ -3755,10 +3775,17 @@
               "type": "boolean"
             },
             "data_classification": {
-              "default": "internal",
-              "description": "Data classification: public, internal, or secret.",
-              "title": "Data Classification",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit public or internal classification for remote triage.",
+              "title": "Data Classification"
             },
             "limit": {
               "default": 50,

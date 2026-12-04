@@ -263,13 +263,16 @@ def create_memory_engine(
                     pass
 
         def _managed_llm_allowance_ok(priority: str = "interactive") -> bool:
+            planner_client = getattr(llm_query_planner, "llm", None)
+            if planner_client is not None and getattr(planner_client, "provider", "") != "managed":
+                return True
             try:
                 import importlib
                 mod = importlib.import_module("engraphis.llm.budget")
-                res = mod.managed_allowance_tracker().can_call(priority=priority)
-                return bool(res[0]) if isinstance(res, tuple) else bool(res)
+                allowed, _reason = mod.managed_allowance_tracker().can_call(priority=priority)
+                return allowed is True
             except Exception:
-                return True
+                return False
 
         def _auto_managed_extractor():
             from engraphis.llm.client import LLMClient, auto_managed_extractor_allowed

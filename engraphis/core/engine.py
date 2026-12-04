@@ -60,6 +60,7 @@ from engraphis.core.poisoning import (
     metadata_is_quarantined,
     pending_llm_extraction_envelope,
     prompt_eligible,
+    remote_processing_allowed,
     provenance_is_approved,
 )
 
@@ -1959,7 +1960,7 @@ class MemoryEngine:
                 stability=raw.get("stability"),
                 reason=str(raw.get("reason") or ""),
             )
-        elif self.retention_supervisor is not None:
+        elif self.retention_supervisor is not None and remote_processing_allowed("normal", metadata):
             source = "llm"
             try:
                 decision = self.retention_supervisor.decide(
@@ -2429,19 +2430,20 @@ class MemoryEngine:
         # or transformed into benign-looking derived facts before the write path has a
         # chance to retain it safely for inspection.
         input_poisoning = assess_untrusted_payload(text, metadata=metadata)
+        can_extract = not input_poisoning.quarantined and remote_processing_allowed("normal", metadata)
         active_extractor = self.extractor
         auto_managed_extractor = None
         if (
             active_extractor is None
             and self._auto_extractor_factory is not None
-            and not input_poisoning.quarantined
+            and can_extract
         ):
             try:
                 auto_managed_extractor = self._auto_extractor_factory()
                 active_extractor = auto_managed_extractor
             except Exception:
                 auto_managed_extractor = None
-        if active_extractor is not None and not input_poisoning.quarantined:
+        if active_extractor is not None and can_extract:
             try:
                 facts = active_extractor.extract(text)
                 extracted = bool(facts)
@@ -2877,6 +2879,10 @@ class MemoryEngine:
         abstains. See ``core.grounded`` for the support signal and the security note.
         """
         from engraphis.core import grounded as _grounded
+        if not isinstance(allow_remote, bool):
+            raise ValueError("allow_remote must be a boolean")
+        if allow_remote and data_classification not in ("public", "internal"):
+            raise ValueError("remote grounding requires a public or internal classification")
         flt = self._recall_filter(
             workspace_id=workspace_id, repo_id=repo_id, session_id=session_id,
             scopes=scopes, mtypes=mtypes, as_of=as_of, valid_at=valid_at,
@@ -2893,7 +2899,7 @@ class MemoryEngine:
             planning=planning,
             mtype_limits=mtype_limits,
             jev_assisted=jev_assisted,
-            allow_remote=allow_remote,
+            allow_remote=allow_remote and jev_assisted,
             data_classification=data_classification,
         )
         floor = _grounded.GROUNDED_SUPPORT_FLOOR if min_support is None else min_support
@@ -2907,8 +2913,9 @@ class MemoryEngine:
             min_support=floor, max_citations=max_citations,
             synthesis_mode=synthesis_mode,
             decision_backend=effective_decision_backend,
-            allow_remote=bool(allow_remote),
-            data_classification=data_classification or "internal",
+            allow_remote=allow_remote,
+            data_classification=data_classification,
+            diagnostics=bool(diagnostics),
         )
         if include_retrieval_preview:
             # Reuse this call's final candidates so dashboard inspection cannot

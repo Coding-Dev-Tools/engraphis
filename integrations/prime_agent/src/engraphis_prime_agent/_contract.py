@@ -12,15 +12,17 @@ SMART_SCHEMAS = {'engraphis_conflict_review': {'properties': {'advisory_triage':
                                                                               'triage.',
                                                                'title': 'Allow Remote',
                                                                'type': 'boolean'},
-                                              'data_classification': {'default': 'internal',
-                                                                      'description': 'Data '
-                                                                                     'classification: '
-                                                                                     'public, '
-                                                                                     'internal, or '
-                                                                                     'secret.',
+                                              'data_classification': {'anyOf': [{'type': 'string'},
+                                                                                {'type': 'null'}],
+                                                                      'default': None,
+                                                                      'description': 'Explicit '
+                                                                                     'public or '
+                                                                                     'internal '
+                                                                                     'classification '
+                                                                                     'for remote '
+                                                                                     'triage.',
                                                                       'title': 'Data '
-                                                                               'Classification',
-                                                                      'type': 'string'},
+                                                                               'Classification'},
                                               'limit': {'default': 50,
                                                         'description': 'Max items.',
                                                         'maximum': 100,

@@ -561,10 +561,10 @@ def remote_processing_allowed(sensitivity: object, metadata: object = None) -> b
         return True
     if not isinstance(metadata, Mapping):
         return False
-    legacy = metadata.get("sensitivity")
-    return legacy is None or (
-        isinstance(legacy, str) and legacy.strip().casefold() in REMOTE_SAFE_SENSITIVITIES
-    )
+    if "sensitivity" not in metadata:
+        return True
+    legacy = metadata["sensitivity"]
+    return isinstance(legacy, str) and legacy.strip().casefold() in REMOTE_SAFE_SENSITIVITIES
 
 
 def edge_provenance_prompt_eligible(provenance: object) -> bool:

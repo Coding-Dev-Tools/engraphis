@@ -80,6 +80,7 @@ from engraphis.core.poisoning import (
     inspection_eligible,
     metadata_is_quarantined,
     prompt_eligible,
+    remote_processing_allowed,
     source_is_external,
 )
 from engraphis.core.query_planner import PLANNING_MODES
@@ -4160,10 +4161,10 @@ class MemoryService:
         try:
             import importlib
             mod = importlib.import_module("engraphis.llm.budget")
-            res = mod.managed_allowance_tracker().can_call(priority=priority)
-            return bool(res[0]) if isinstance(res, tuple) else bool(res)
+            allowed, _reason = mod.managed_allowance_tracker().can_call(priority=priority)
+            return allowed is True
         except Exception:
-            return True
+            return False
 
     def consolidate(self, *, workspace: str, repo: Optional[str] = None,
                     dry_run: bool = False, min_cluster: int = 3,
@@ -4226,6 +4227,8 @@ class MemoryService:
                     getattr(candidate, "has_credentials", bool(getattr(candidate, "api_key", "")))
                 )
                 is_managed = getattr(candidate, "provider", "") == "managed"
+                if is_managed and hasattr(candidate, "default_priority"):
+                    candidate.default_priority = "background"
                 allow_budget = (
                     self._managed_llm_allowance_ok("background")
                     if is_managed else True
@@ -4816,10 +4819,10 @@ class MemoryService:
         include_retrieval_preview = _strict_bool(
             include_retrieval_preview, field="include_retrieval_preview",
         )
-        if allow_remote and not jev_assisted:
-            raise ValidationError("remote Jev consent requires Jev-assisted planning")
+        if allow_remote and not (jev_assisted or synthesis_mode == "cited_prose"):
+            raise ValidationError("remote grounding requires Jev planning or cited prose")
         if allow_remote and data_classification not in {"public", "internal"}:
-            raise ValidationError("remote Jev planning requires a public or internal classification")
+            raise ValidationError("remote grounding requires a public or internal classification")
         if min_support is not None:
             try:
                 min_support = float(min_support)
@@ -4878,6 +4881,13 @@ class MemoryService:
         elif session_id:
             raise ValidationError("session_id requires workspace")
 
+        # cited_prose is accepted only after Jev entailment; resolve the configured
+        # adviser even when the query planner is deterministic, but only when the
+        # caller consented and an LLM will actually synthesize.
+        decision_backend = (
+            self._resolve_jev_backend()
+            if llm is not None and allow_remote and synthesis_mode == "cited_prose" else None
+        )
         ans = self.engine.grounded_recall(
             query, workspace_id=wid, repo_id=rid, session_id=sid, mtypes=mts,
             as_of=as_of, valid_at=valid_at, known_at=known_at,
@@ -4892,6 +4902,7 @@ class MemoryService:
             data_classification=data_classification,
             synthesis_mode=synthesis_mode,
             **({"include_retrieval_preview": True} if include_retrieval_preview else {}),
+            **({"decision_backend": decision_backend} if decision_backend is not None else {}),
         )
         out = {"query": query, **ans.to_dict()}
         if include_retrieval_preview and "retrieval_preview" not in out:
@@ -5521,8 +5532,14 @@ class MemoryService:
                         if synthesize_mode == "auto" else True
                     )
                 if has_byok or managed_ready:
-                    llm = LLMClient()
-                    should_synthesize = True
+                    source_rows = (
+                        self.store.get_memory(str(memory.get("id") or "")) for memory in memories
+                    )
+                    if all(row is not None and remote_processing_allowed(
+                        row.sensitivity, row.metadata,
+                    ) for row in source_rows):
+                        llm = LLMClient()
+                        should_synthesize = True
             except Exception:
                 llm = None
                 should_synthesize = False
@@ -7834,7 +7851,7 @@ class MemoryService:
                         limit: int = 50,
                         advisory_triage: bool = False,
                         allow_remote: bool = False,
-                        data_classification: str = "internal") -> dict:
+                        data_classification: Optional[str] = None) -> dict:
         """Return a scope-authorized review inbox without exposing untrusted bodies."""
         advisory_triage = _strict_bool(advisory_triage, field="advisory_triage")
         allow_remote = _strict_bool(allow_remote, field="allow_remote")
@@ -7948,16 +7965,7 @@ class MemoryService:
                     "excerpt": excerpt,
                 }
                 if jev_backend is not None:
-                    def _remote_safe_sens(col_val: Any, meta_val: Any) -> bool:
-                        safe = {"", "normal", "sensitive"}
-                        if str(col_val or "").strip().casefold() not in safe:
-                            return False
-                        if isinstance(meta_val, dict):
-                            if str(meta_val.get("sensitivity") or "").strip().casefold() not in safe:
-                                return False
-                        return True
-
-                    row_remote_safe = _remote_safe_sens(row["sensitivity"], metadata)
+                    row_remote_safe = remote_processing_allowed(row["sensitivity"], metadata)
                     if conflicted and is_approved and row_remote_safe and conflict_triage_calls < max_triage_calls:
                         raw_t = metadata.get("conflict_with")
                         tid = raw_t[0] if isinstance(raw_t, list) and raw_t else raw_t
@@ -7965,7 +7973,7 @@ class MemoryService:
                         if (existing is not None and existing.workspace_id == wid
                                 and (rid is None or existing.repo_id == rid)
                                 and self._memory_visible_to_caller(existing)
-                                and _remote_safe_sens(existing.sensitivity, existing.metadata)
+                                and remote_processing_allowed(existing.sensitivity, existing.metadata)
                                 and prompt_eligible(existing.provenance, existing.metadata)):
                             conflict_triage_calls += 1
                             res = jev_backend.classify_contradiction_result(
@@ -7981,16 +7989,17 @@ class MemoryService:
                                       or provenance.get("derived_by_llm") or metadata.get("llm_extraction"))
                     if (is_llm_ext and review_state == REVIEW_PENDING and not quarantined
                             and row_remote_safe and entailment_triage_calls < max_triage_calls):
-                        llm_meta = metadata.get("llm_extraction") if isinstance(metadata.get("llm_extraction"), dict) else {}
-                        src_ex = str(metadata.get("source_excerpt") or llm_meta.get("source_excerpt") or "").strip()
-                        if not src_ex:
-                            refs = provenance.get("source_ids") or provenance.get("consolidates") or []
-                            for sid_ref in ([refs] if isinstance(refs, str) else refs)[:3]:
-                                src_rec = self.store.get_memory(str(sid_ref))
+                        src_ex = ""
+                        refs = provenance.get("source_ids") or provenance.get("consolidates") or []
+                        if isinstance(refs, str):
+                            refs = [refs]
+                        if isinstance(refs, list):
+                            for sid_ref in refs[:3]:
+                                src_rec = self.store.get_memory(sid_ref) if isinstance(sid_ref, str) else None
                                 if (src_rec and src_rec.workspace_id == wid
                                         and (rid is None or src_rec.repo_id == rid)
                                         and self._memory_visible_to_caller(src_rec)
-                                        and _remote_safe_sens(src_rec.sensitivity, src_rec.metadata)
+                                        and remote_processing_allowed(src_rec.sensitivity, src_rec.metadata)
                                         and prompt_eligible(src_rec.provenance, src_rec.metadata)):
                                     src_ex = src_rec.content
                                     break
@@ -8050,14 +8059,8 @@ class MemoryService:
                 "reason": reason, "advisory_only": True,
             }
 
-        _safe_sens = {"", "normal", "sensitive"}
         for cand in (rec, other):
-            cand_sens = str(cand.sensitivity or "").strip().casefold()
-            cand_meta_sens = str(
-                (cand.metadata if isinstance(cand.metadata, dict) else {}).get("sensitivity") or ""
-            ).strip().casefold()
-            if (cand_sens not in _safe_sens
-                    or cand_meta_sens not in _safe_sens
+            if (not remote_processing_allowed(cand.sensitivity, cand.metadata)
                     or metadata_is_quarantined(cand.metadata)
                     or not prompt_eligible(cand.provenance, cand.metadata)
                     or detect_payload_signals(cand.content, title=cand.title)

@@ -15,10 +15,17 @@ export const SMART_SCHEMAS = {
         "type": "boolean"
       },
       "data_classification": {
-        "default": "internal",
-        "description": "Data classification: public, internal, or secret.",
-        "title": "Data Classification",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Explicit public or internal classification for remote triage.",
+        "title": "Data Classification"
       },
       "limit": {
         "default": 50,

@@ -74,6 +74,7 @@ from engraphis.core.poisoning import (
     edge_provenance_prompt_eligible,
     inspection_eligible,
     prompt_eligible,
+    remote_processing_allowed,
 )
 from engraphis.core.store import (
     IN_CLAUSE_CHUNK,
@@ -2745,17 +2746,17 @@ def _source_safety_metadata(record: MemoryRecord) -> dict:
     provenance = provenance if isinstance(provenance, dict) else {}
     quarantine = metadata.get("quarantine")
     quarantine = quarantine if isinstance(quarantine, dict) else {}
-    out = {}
-    # A legacy row may carry the secret flag in metadata only; project the effective
-    # label so both storage shapes fail closed at the remote boundary.
-    rec_sens = str(getattr(record, "sensitivity", None) or "").strip().casefold()
-    meta_sens = str(metadata.get("sensitivity") or "").strip().casefold()
-    if rec_sens not in {"", "normal", "sensitive"} or meta_sens not in {"", "normal", "sensitive"}:
+    # Always project the effective label: a legacy row may carry the secret flag in
+    # metadata only, and a missing, empty or unknown label is treated as secret.
+    column = getattr(record, "sensitivity", None)
+    if not remote_processing_allowed(column, record.metadata):
         sensitivity = "secret"
+    elif "sensitive" in {str(column).strip().casefold(),
+                         str(metadata.get("sensitivity") or "").strip().casefold()}:
+        sensitivity = "sensitive"
     else:
-        sensitivity = rec_sens or meta_sens
-    if sensitivity:
-        out["sensitivity"] = sensitivity
+        sensitivity = "normal"
+    out: dict[str, Any] = {"sensitivity": sensitivity}
     trust = {}
     if provenance.get("trusted") is False:
         trust["trusted"] = False
