@@ -5,14 +5,25 @@ WORKDIR /app
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    ENGRAPHIS_DB_PATH=/tmp/engraphis.db \
+    ENGRAPHIS_MCP_WARMUP=0
 
 COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY engraphis ./engraphis
 COPY scripts ./scripts
 COPY deploy ./deploy
 
+# Install CPU-only PyTorch first so `.[mcp]` (which includes sentence-transformers)
+# avoids downloading multi-gigabyte CUDA wheels during Glama's container build.
 RUN pip install --upgrade pip "setuptools>=83" \
-    && pip install ".[mcp]"
+    && pip install --index-url https://download.pytorch.org/whl/cpu torch \
+    && pip install ".[mcp]" \
+    && rm -rf /root/.cache/pip
+
+RUN useradd --create-home --uid 10001 engraphis \
+    && chown -R engraphis:engraphis /app
+
+USER engraphis
 
 ENTRYPOINT ["engraphis-mcp"]

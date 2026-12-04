@@ -878,3 +878,91 @@ def test_conflict_review_cannot_scan_another_workspace(monkeypatch):
     ids = {item["id"] for item in review["items"]}
     assert acme["id"] in ids
     assert beta["id"] not in ids
+
+
+def _contains_key(node, target_key: str) -> bool:
+    if isinstance(node, dict):
+        if target_key in node:
+            return True
+        return any(_contains_key(val, target_key) for val in node.values())
+    if isinstance(node, list):
+        return any(_contains_key(item, target_key) for item in node)
+    return False
+
+
+def test_smart_mcp_tools_have_complete_descriptions_and_annotations(monkeypatch):
+    server = _memory_server(monkeypatch)
+    tools = _tools(server, "mcp")
+    assert set(tools) == SMART_TOOL_NAMES
+
+    for name, tool in tools.items():
+        description = (tool.description or "").strip()
+        assert len(description) >= 120, f"{name} description is too terse ({len(description)} chars)"
+        assert not _contains_key(tool.inputSchema, "title"), (
+            f"{name} inputSchema should not carry redundant Pydantic title fields"
+        )
+        properties = (tool.inputSchema or {}).get("properties", {})
+        for param_name, param_schema in properties.items():
+            param_desc = (param_schema.get("description") or "").strip()
+            assert param_desc, f"{name}.{param_name} is missing a parameter description"
+
+        ann = tool.annotations
+        assert ann is not None, f"{name} is missing MCP tool annotations"
+        assert (ann.title or "").strip(), f"{name} is missing annotation title"
+        for flag in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+            assert getattr(ann, flag, None) is not None, f"{name} is missing annotation {flag}"
+
+
+def test_smart_mcp_prompts_and_resources_are_registered_and_readable(monkeypatch):
+    server = _memory_server(monkeypatch)
+    _payload(server.engraphis_remember(content="Use pnpm for frontend builds.", workspace="acme"))
+
+    prompts = asyncio.run(server.mcp.list_prompts())
+    prompt_names = {prompt.name for prompt in prompts}
+    assert {
+        "engraphis_project_briefing",
+        "engraphis_session_handoff",
+        "engraphis_governance_audit",
+    } <= prompt_names
+
+    briefing = asyncio.run(server.mcp.get_prompt(
+        "engraphis_project_briefing",
+        {"workspace": "acme", "repo": "web", "goal": "Ship release"},
+    ))
+    assert briefing.messages
+    assert "engraphis_session" in briefing.messages[0].content.text
+    assert "acme" in briefing.messages[0].content.text
+
+    handoff = asyncio.run(server.mcp.get_prompt(
+        "engraphis_session_handoff",
+        {"session_id": "ses_demo", "workspace": "acme"},
+    ))
+    assert handoff.messages
+    assert "ses_demo" in handoff.messages[0].content.text
+
+    audit = asyncio.run(server.mcp.get_prompt(
+        "engraphis_governance_audit",
+        {"workspace": "acme"},
+    ))
+    assert audit.messages
+    assert "engraphis_conflict_review" in audit.messages[0].content.text
+
+    resources = asyncio.run(server.mcp.list_resources())
+    uris = {str(res.uri) for res in resources}
+    assert {"engraphis://protocol", "engraphis://workspaces"} <= uris
+
+    protocol_parts = asyncio.run(server.mcp.read_resource("engraphis://protocol"))
+    protocol_text = "".join(str(part.content) for part in protocol_parts)
+    assert "engraphis_session" in protocol_text
+
+    before_receipts = server._service.store.conn.execute(
+        "SELECT COUNT(*) AS n FROM operation_receipts"
+    ).fetchone()["n"]
+    ws_parts = asyncio.run(server.mcp.read_resource("engraphis://workspaces"))
+    ws_payload = json.loads("".join(str(part.content) for part in ws_parts))
+    assert "workspaces" in ws_payload
+    assert any(ws.get("name") == "acme" for ws in ws_payload["workspaces"])
+    after_receipts = server._service.store.conn.execute(
+        "SELECT COUNT(*) AS n FROM operation_receipts"
+    ).fetchone()["n"]
+    assert after_receipts == before_receipts

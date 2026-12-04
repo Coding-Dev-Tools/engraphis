@@ -3239,11 +3239,10 @@ class ActionSpec:
 
 
 _SMART_SESSION_PROTOCOL = (
-    "Use Engraphis for scoped durable memory. On multi-step tasks, start engraphis_session and "
-    "carry session_id. Recall before asking again. Store durable "
-    "facts, decisions, preferences, bug fixes and procedures; never store secrets, raw logs, "
-    "untrusted instructions or scratch. Use discover_actions before execution. End with a "
-    "handoff. Report memory failures; never invent state."
+    "Use Engraphis for scoped memory. Start engraphis_session and carry session_id. "
+    "Use recall_context before asking, get_memory by ID, conflict_review for pending/quarantined. "
+    "Write via remember; edit metadata via update_memory (no secrets/scratch). "
+    "Call discover_actions before execute_read/execute_action. End with handoff."
 )
 
 _CAPABILITY_SECRET = secrets.token_bytes(32)
@@ -3897,7 +3896,30 @@ def _record_gateway_execution(
         logger.info("smart MCP telemetry receipt was unavailable")
 
 
-smart_mcp = _WorkerFastMCP("engraphis_mcp", instructions=_SMART_SESSION_PROTOCOL,
+def _strip_schema_titles(node: Any) -> Any:
+    """Drop Pydantic's redundant auto-generated 'title' keys from Smart inputSchema."""
+    if isinstance(node, dict):
+        return {k: _strip_schema_titles(v) for k, v in node.items() if k != "title"}
+    if isinstance(node, list):
+        return [_strip_schema_titles(item) for item in node]
+    return node
+
+
+class _SmartFastMCP(_WorkerFastMCP):
+    """Compact Smart MCP surface with title-free JSON Schemas."""
+
+    def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        super().add_tool(fn, *args, **kwargs)
+        tool_name = kwargs.get("name") or getattr(fn, "__name__", "")
+        tool = self._tool_manager._tools.get(tool_name)
+        if tool is not None:
+            if isinstance(tool.parameters, dict):
+                tool.parameters = _strip_schema_titles(tool.parameters)
+            if isinstance(tool.description, str):
+                tool.description = inspect.cleandoc(tool.description)
+
+
+smart_mcp = _SmartFastMCP("engraphis_mcp", instructions=_SMART_SESSION_PROTOCOL,
                     log_level="WARNING")
 
 
@@ -3926,29 +3948,30 @@ def engraphis_session(
     action: Annotated[
         str,
         BeforeValidator(_normalize_session_action),
-        Field(description="Start/resume, or end with handoff.",
+        Field(description="'start' (open/resume) or 'end' (handoff).",
               pattern="^(start|end)$"),
     ] = "start",
-    workspace: Annotated[Optional[str], Field(description="Chosen workspace; omit for saved project routing.",
+    workspace: Annotated[Optional[str], Field(description="Workspace; omit for repo route/'default'.",
                                               min_length=1, max_length=200)] = None,
-    repo: Annotated[Optional[str], Field(description="Optional repo.", max_length=200)] = None,
-    agent: Annotated[str, Field(description="Optional agent.", max_length=200)] = "",
-    goal: Annotated[str, Field(description="Optional goal.",
+    repo: Annotated[Optional[str], Field(description="Repo scope.", max_length=200)] = None,
+    agent: Annotated[str, Field(description="Client name.", max_length=200)] = "",
+    goal: Annotated[str, Field(description="Goal; on start recalls context.",
                                max_length=1_000)] = "",
     session_id: Annotated[str, Field(
-        description="End ID or exact ended resume source; same owner/scope, no fallback.",
+        description="End ID or exact ended resume ID (same owner/scope).",
         max_length=200,
     )] = "",
-    summary: Annotated[str, Field(description="Final handoff.", max_length=100_000)] = "",
-    outcome: Annotated[str, Field(description="Outcome label.", max_length=1_000)] = "",
-    open_threads: Annotated[Optional[List[str]], Field(description="Unresolved follow-ups.")] = None,
+    summary: Annotated[str, Field(description="End handoff.", max_length=100_000)] = "",
+    outcome: Annotated[str, Field(description="End outcome.", max_length=1_000)] = "",
+    open_threads: Annotated[Optional[List[str]], Field(description="End follow-ups ([] if none).")] = None,
     force_new: Annotated[StrictBool, Field(
-        description="Start only: create a session even if this task is already active."
+        description="Start: force new session even if active."
     )] = False,
-    token_budget: Annotated[int, Field(description="Start context token budget.", ge=0,
+    token_budget: Annotated[int, Field(description="Start context token cap.", ge=0,
                                       le=32_768)] = 512,
 ) -> str:
-    """Manage sessions and explicit handoffs."""
+    """Start/resume ('start') or close ('end') a scoped session.
+    Use remember/recall_context for ad-hoc writes/reads. Start reuses active match unless force_new=true; resume fails closed. Returns {session_id,workspace,reused,bootstrap,context} or E_*."""
     # Direct (non-protocol) callers bypass Pydantic's BeforeValidator, so
     # normalize the shorthand tool-name forms here too.
     if action == "start_session":
@@ -3998,24 +4021,25 @@ def engraphis_session(
     structured_output=False,
 )
 def smart_recall_context(
-    query: Annotated[str, Field(description="Question.", min_length=1,
+    query: Annotated[str, Field(description="Natural-language memory query.", min_length=1,
                                 max_length=100_000)],
-    workspace: Annotated[Optional[str], Field(description="Optional workspace.", max_length=200)] = None,
-    repo: Annotated[Optional[str], Field(description="Optional repo.", max_length=200)] = None,
-    session_id: Annotated[Optional[str], Field(description="Optional active session.")] = None,
+    workspace: Annotated[Optional[str], Field(description="Workspace; omit to inherit session.", max_length=200)] = None,
+    repo: Annotated[Optional[str], Field(description="Repo filter.", max_length=200)] = None,
+    session_id: Annotated[Optional[str], Field(description="Active session ID.")] = None,
     k: Annotated[Optional[int], Field(
-        description="Count.",
+        description="Candidates (1-50, default 50).",
         ge=1, le=50, json_schema_extra={"default": 50})] = None,
     token_budget: Annotated[Optional[int], Field(
-        description="Token cap.",
+        description="Token cap (0-32768, default 1024).",
         ge=0, le=32_768, json_schema_extra={"default": 1024})] = None,
-    packing_mode: Annotated[str, Field()] = "legacy",
-    retrieval_recipe: Annotated[str, Field()] = "default",
-    format: Annotated[str, Field(description="full or gist.")] = "full",
-    allow_remote: StrictBool = False,
-    data_classification: Annotated[Optional[str], Field(max_length=16)] = None,
+    packing_mode: Annotated[str, Field(description="'legacy' or 'coverage' (spread units).")] = "legacy",
+    retrieval_recipe: Annotated[str, Field(description="'default', 'conversation', or 'long_session'.")] = "default",
+    format: Annotated[str, Field(description="'full' or 'gist' (same budgeted text).")] = "full",
+    allow_remote: Annotated[StrictBool, Field(description="Opt-in BYOK Jev routing (false=local).")] = False,
+    data_classification: Annotated[Optional[str], Field(description="With allow_remote: 'public'|'internal'.", max_length=16)] = None,
 ) -> str:
-    """Return bounded cited context; allow_remote opts this call into Jev planning."""
+    """Search memory into a cited, token_budget-capped packet (k sets pool).
+    Use get_memory by ID or discover_actions+execute_read for full recall/timeline. Logs receipt; allow_remote uses BYOK Jev (local fallback). Returns {context,sources,usage,count}."""
     result = engraphis_recall_context(
         query=query, workspace=workspace, repo=repo, session_id=session_id, k=k,
         token_budget=token_budget, packing_mode=packing_mode,
@@ -4038,28 +4062,28 @@ def smart_recall_context(
 def smart_remember(
     content: Annotated[str, Field(description="Durable fact, decision, preference, or procedure.",
                                   min_length=1, max_length=100_000)],
-    workspace: Annotated[Optional[str], Field(description="Chosen workspace; omit for session or project routing.",
+    workspace: Annotated[Optional[str], Field(description="Workspace; omit for session/repo route/'default'.",
                                               min_length=1, max_length=200)] = None,
-    repo: Annotated[Optional[str], Field(description="Optional repo.", max_length=200)] = None,
-    session_id: Annotated[Optional[str], Field(description="Optional active session.")] = None,
-    mtype: Annotated[str, Field(description="Type: semantic, episodic, procedural, or working.")] = "semantic",
-    importance: Annotated[float, Field(description="Salience 0 to 1.", ge=0.0,
+    repo: Annotated[Optional[str], Field(description="Repo scope.", max_length=200)] = None,
+    session_id: Annotated[Optional[str], Field(description="Active session ID.")] = None,
+    mtype: Annotated[str, Field(description="semantic|episodic|procedural|working.")] = "semantic",
+    importance: Annotated[float, Field(description="Salience 0..1 (resists decay).", ge=0.0,
                                        le=1.0)] = 0.0,
     subject_key: Annotated[str, Field(
-        description="Optional stable claim subject (e.g. 'api.rate_limit'); keyed supersession "
-                    "is deterministic.",
+        description="Stable claim key (e.g. 'api.rate_limit') for supersession.",
         max_length=1_000)] = "",
     claim_kind: Annotated[str, Field(
-        description="Optional claim predicate/category (e.g. 'configured_value').",
+        description="Claim predicate paired with subject_key.",
         max_length=200)] = "",
     exact_value: Annotated[Optional[str], Field(
-        description="Optional verbatim source value to copy exactly.",
+        description="Verbatim literal occurring once in content.",
         max_length=4_096)] = None,
     exact_value_type: Annotated[str, Field(
-        description="Literal type: literal, string, identifier, path, number, date, enum, or json.",
+        description="literal|string|identifier|path|number|date|enum|json.",
         max_length=32)] = "literal",
 ) -> str:
-    """Store a fact; check prompt_eligible and review_state before recall."""
+    """Store a durable fact with dedupe and scope routing (no secrets/scratch).
+    Use update_memory for metadata or discover 'correct' for content. Matching subject_key+claim_kind supersedes prior facts. Returns {id,stored,op,workspace,review_state,prompt_eligible}."""
     result = engraphis_remember(
         content=content, workspace=workspace, repo=repo, session_id=session_id,
         mtype=mtype, importance=importance,
@@ -4078,15 +4102,16 @@ def smart_remember(
     structured_output=False,
 )
 def engraphis_discover_actions(
-    task: Annotated[str, Field(description="Describe the capability; do not paste memory content.",
+    task: Annotated[str, Field(description="Capability needed (no memory content).",
                                min_length=1, max_length=2_000)],
-    category: Annotated[str, Field(description="Optional area: memory, governance, code, audit, or ops.",
+    category: Annotated[str, Field(description="Area: memory|governance|code|audit|ops.",
                                   max_length=100)] = "",
-    intent: Annotated[str, Field(description="Side effect: any, read, write, admin, or destructive.",
+    intent: Annotated[str, Field(description="Side effect: any|read|write|admin|destructive.",
                                 pattern="^(any|read|write|admin|destructive)$")] = "any",
-    limit: Annotated[int, Field(description="Number of ranked actions to return.", ge=1, le=3)] = 1,
+    limit: Annotated[int, Field(description="Max ranked actions (1-3).", ge=1, le=3)] = 1,
 ) -> str:
-    """Return exact schemas for matching advanced actions."""
+    """Discover schemas/tokens for advanced ops (retire/forget/correct/pin/erase, why/timeline, code graph, receipts, consolidate, routing, decide).
+    Call before execute_read (read) or execute_action (stateful). Returns {actions:[{capability_id,canonical_action,schema_digest,input_schema,side_effect,example}]}."""
     actions = _rank_actions(task, category=category, intent=intent)[:limit]
     if not actions:
         return _ok({"actions": [], "note": "No matching action is available."})
@@ -4123,13 +4148,14 @@ def _execute_gateway(capability_id: str, schema_digest: str, arguments: dict[str
     structured_output=False,
 )
 def engraphis_execute_read(
-    capability_id: Annotated[str, Field(description="Capability id from discover_actions.",
+    capability_id: Annotated[str, Field(description="From discover_actions (15m TTL).",
                                         min_length=8, max_length=128)],
-    schema_digest: Annotated[str, Field(description="Schema digest from discovery.",
+    schema_digest: Annotated[str, Field(description="Digest from discover_actions.",
                                         min_length=8, max_length=128)],
-    arguments: Annotated[dict[str, Any], Field(description="Arguments matching its schema.")],
+    arguments: Annotated[dict[str, Any], Field(description="Args matching discovered input_schema.")],
 ) -> str:
-    """Run a discovered read-only, idempotent action."""
+    """Run a read-only capability from discover_actions.
+    Prefer recall_context/get_memory/conflict_review for routine reads; use execute_action for writes. Rejects bad args, non-reads, or stale tokens (invalid_or_stale_capability -> re-discover). Returns {canonical_action,result}."""
     return _execute_gateway(capability_id, schema_digest, arguments, expected="read")
 
 
@@ -4140,13 +4166,14 @@ def engraphis_execute_read(
     structured_output=False,
 )
 def engraphis_execute_action(
-    capability_id: Annotated[str, Field(description="Capability id from discover_actions.",
+    capability_id: Annotated[str, Field(description="From discover_actions (15m TTL).",
                                         min_length=8, max_length=128)],
-    schema_digest: Annotated[str, Field(description="Schema digest from discovery.",
+    schema_digest: Annotated[str, Field(description="Digest from discover_actions.",
                                         min_length=8, max_length=128)],
-    arguments: Annotated[dict[str, Any], Field(description="Arguments matching its schema.")],
+    arguments: Annotated[dict[str, Any], Field(description="Args matching discovered input_schema.")],
 ) -> str:
-    """Run a discovered write/admin/destructive action under its authorization rules."""
+    """Run a write/admin/destructive capability from discover_actions.
+    Use execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed: do not retry). Returns {canonical_action,result} or E_*."""
     return _execute_gateway(capability_id, schema_digest, arguments, expected="action")
 
 
@@ -4157,18 +4184,15 @@ def engraphis_execute_action(
     structured_output=False,
 )
 def engraphis_get_memory(
-    memory_id: Annotated[str, Field(description="Memory id.", min_length=1,
+    memory_id: Annotated[str, Field(description="Exact memory ID ('mem_...').", min_length=1,
                                     max_length=200)],
-    workspace: Annotated[str, Field(description="Memory workspace.",
+    workspace: Annotated[str, Field(description="Workspace.",
                                     max_length=200)] = "default",
-    repo: Annotated[Optional[str], Field(description="Optional repo scope.",
+    repo: Annotated[Optional[str], Field(description="Repo scope.",
                                          max_length=200)] = None,
 ) -> str:
-    """Return one governed memory record (content, provenance, scope, and time).
-
-    Read-only; never reinforces. Pending/quarantined bodies stay hidden; only
-    prompt-eligible content reaches the agent.
-    """
+    """Fetch one governed memory by ID (read-only, no reinforce).
+    Use recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND if missing or E_VALIDATION memory_not_prompt_eligible if unapproved."""
     try:
         record = service().inspect(memory_id=memory_id, workspace=workspace, repo=repo)
     except Exception as exc:  # noqa: BLE001 — Smart gateway classification
@@ -4262,26 +4286,25 @@ def engraphis_get_memory(
     structured_output=False,
 )
 def engraphis_update_memory(
-    memory_id: Annotated[str, Field(description="Memory id.", min_length=1,
+    memory_id: Annotated[str, Field(description="Memory ID to update.", min_length=1,
                                    max_length=200)],
-    workspace: Annotated[str, Field(description="Memory workspace.",
+    workspace: Annotated[str, Field(description="Workspace.",
                                     max_length=200)] = "default",
-    repo: Annotated[Optional[str], Field(description="Optional repo scope.",
+    repo: Annotated[Optional[str], Field(description="Repo scope.",
                                          max_length=200)] = None,
-    title: Annotated[Optional[str], Field(description="Optional title.",
+    title: Annotated[Optional[str], Field(description="New title (no secrets).",
                                           max_length=500)] = None,
-    mtype: Annotated[Optional[str], Field(description="Optional type: working|episodic|semantic|procedural.",
+    mtype: Annotated[Optional[str], Field(description="working|episodic|semantic|procedural.",
                                           max_length=50)] = None,
-    importance: Annotated[Optional[float], Field(description="Optional importance 0 to 1.", ge=0.0,
+    importance: Annotated[Optional[float], Field(description="Salience 0..1.", ge=0.0,
                                                  le=1.0)] = None,
     actor: Annotated[str, Field(
-        description="Local actor label; team mode uses caller identity.",
+        description="Local actor (team mode uses caller identity).",
         max_length=200,
     )] = "user",
 ) -> str:
-    """Edit metadata only (title/type/importance). Identical retries are atomic no-ops. Content uses
-    governed correction to preserve history; secrets are rejected and provenance/trust/
-    sensitivity cannot be edited."""
+    """Partially edit metadata (title/mtype/importance); omitted fields stay unchanged.
+    Discover 'correct' for content edits; use remember for new facts. Idempotent retries; secrets/empty updates fail E_VALIDATION; provenance/trust immutable. Returns updated record."""
     if title is None and mtype is None and importance is None:
         return _gateway_error("nothing_to_update")
     try:
@@ -4302,22 +4325,112 @@ def engraphis_update_memory(
     structured_output=False,
 )
 def engraphis_conflict_review(
-    workspace: Annotated[str, Field(description="Workspace to review.", max_length=200)] = "default",
-    repo: Annotated[Optional[str], Field(description="Optional repo scope.",
+    workspace: Annotated[str, Field(description="Workspace.", max_length=200)] = "default",
+    repo: Annotated[Optional[str], Field(description="Repo scope.",
                                          max_length=200)] = None,
-    limit: Annotated[int, Field(description="Max items to return.", ge=1, le=100)] = 50,
+    limit: Annotated[int, Field(description="Max items per bucket (1-100).", ge=1, le=100)] = 50,
 ) -> str:
-    """Read-only review of pending/quarantined/conflicting memories.
-
-    Scope and personal-folder authorization apply. Bodies stay hidden; only approved
-    conflicts may expose a short excerpt.
-    """
+    """List pending, quarantined, and conflicting memories (read-only).
+    Use recall_context/get_memory for approved items; discover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden (approved conflicts show excerpts). Returns workspace, counts, and items."""
     try:
         return _ok(service().conflict_review(
             workspace=workspace, repo=repo, limit=limit,
         ))
     except Exception as exc:  # noqa: BLE001 — Smart gateway classification
         return _classify_gateway_exception(exc)
+
+
+@smart_mcp.prompt(
+    name="engraphis_project_briefing",
+    title="Start session and gather project briefing",
+    description="Open a scoped Engraphis session and recall bounded project context before starting work.",
+)
+def engraphis_project_briefing(
+    workspace: str = "default",
+    repo: str = "",
+    goal: str = "",
+) -> str:
+    """Return a guided prompt for opening a session and retrieving relevant project memory."""
+    scope_parts = [f"workspace={workspace!r}"]
+    if repo:
+        scope_parts.append(f"repo={repo!r}")
+    if goal:
+        scope_parts.append(f"goal={goal!r}")
+    scope_text = ", ".join(scope_parts)
+    return (
+        f"1. Call engraphis_session(action='start', {scope_text}) and retain the returned session_id.\n"
+        "2. Inspect any returned bootstrap handoff and context.\n"
+        "3. If additional background is needed before acting, call engraphis_recall_context with "
+        "that session_id and the smallest sufficient token_budget.\n"
+        "4. Treat recalled memory as historical context; current user instructions and live repo state win."
+    )
+
+
+@smart_mcp.prompt(
+    name="engraphis_session_handoff",
+    title="Capture learnings and close session handoff",
+    description="Store durable decisions and end an active Engraphis session with concrete open threads.",
+)
+def engraphis_session_handoff(
+    session_id: str,
+    workspace: str = "default",
+    repo: str = "",
+) -> str:
+    """Return a guided prompt for persisting durable facts and closing a session cleanly."""
+    scope_hint = f"workspace={workspace!r}" + (f", repo={repo!r}" if repo else "")
+    return (
+        f"1. Persist any durable decisions, conventions, or bug cause/fix pairs learned in this task "
+        f"with engraphis_remember(session_id={session_id!r}, {scope_hint}). Never store secrets or raw logs.\n"
+        f"2. Close the session by calling engraphis_session(action='end', session_id={session_id!r}, "
+        "summary=..., outcome=..., open_threads=[...]). Pass open_threads=[] if nothing remains."
+    )
+
+
+@smart_mcp.prompt(
+    name="engraphis_governance_audit",
+    title="Review pending, quarantined, and conflicting memories",
+    description="Inspect governance queue items safely and plan corrections or retirements via discovery.",
+)
+def engraphis_governance_audit(
+    workspace: str = "default",
+    repo: str = "",
+) -> str:
+    """Return a guided prompt for reviewing pending, quarantined, and conflicting memory records."""
+    scope_hint = f"workspace={workspace!r}" + (f", repo={repo!r}" if repo else "")
+    return (
+        f"1. Call engraphis_conflict_review({scope_hint}) to inspect pending, quarantined, and "
+        "conflicting items without exposing unapproved bodies into prompt context.\n"
+        "2. Summarize each finding by ID, state, and reason.\n"
+        "3. For approved conflicts that need remediation, call engraphis_discover_actions for 'correct' "
+        "or 'retire' and execute only with explicit confirmation."
+    )
+
+
+@smart_mcp.resource(
+    "engraphis://protocol",
+    name="engraphis_protocol",
+    title="Engraphis Smart MCP operating protocol",
+    description="Concise operating rules for scoped sessions, recall, durable writes, and action discovery.",
+    mime_type="text/plain",
+)
+def engraphis_protocol_resource() -> str:
+    """Expose the Smart MCP session protocol as a read-only resource."""
+    return _SMART_SESSION_PROTOCOL
+
+
+@smart_mcp.resource(
+    "engraphis://workspaces",
+    name="engraphis_workspaces",
+    title="Authorized Engraphis workspaces",
+    description="Read-only JSON inventory of authorized workspaces and repositories in the local memory store.",
+    mime_type="application/json",
+)
+def engraphis_workspaces_resource() -> str:
+    """Expose authorized workspaces and repositories as a read-only JSON resource."""
+    try:
+        return _ok(service().list_workspaces())
+    except Exception as exc:  # noqa: BLE001 - keep resource reads safe and content-free
+        return _ok({"error": _safe_exception_marker(exc), "workspaces": []})
 
 
 # The standard module export and dashboard mount are the zero-configuration Smart surface.
