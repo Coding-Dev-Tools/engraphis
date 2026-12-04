@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 from urllib.parse import urlsplit
 
 from engraphis.hosted_client import (
@@ -578,6 +578,21 @@ def saved_entitlement() -> dict:
         return {}
 
 
+def _saved_scope_identity(saved: dict) -> dict[str, str]:
+    return {
+        key: str(saved.get(key) or "").strip()
+        for key in ("organization_id", "member_id", "device_id", "token_subject")
+    }
+
+
+def _direct_scope_identity(access: str, organization_id: str) -> dict[str, str]:
+    return {
+        "organization_id": organization_id,
+        "token_subject": "direct",
+        "credential_fingerprint": hashlib.sha256(access.encode("utf-8")).hexdigest(),
+    }
+
+
 def saved_session_scope() -> Tuple[str, dict[str, str]]:
     """Read the session file once; return the bound control URL and identity fields.
 
@@ -588,11 +603,8 @@ def saved_session_scope() -> Tuple[str, dict[str, str]]:
     direct_access = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", ""))
     direct_org = os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
     if direct_access and direct_org:
-        return os.environ.get("ENGRAPHIS_CLOUD_CONTROL_URL", "").strip(), {
-            "organization_id": direct_org,
-            "token_subject": "direct",
-            "credential_fingerprint": hashlib.sha256(direct_access.encode("utf-8")).hexdigest(),
-        }
+        control = os.environ.get("ENGRAPHIS_CLOUD_CONTROL_URL", "").strip()
+        return control, _direct_scope_identity(direct_access, direct_org)
     try:
         saved = _load()
     except Exception:  # noqa: BLE001 - an unreadable session is simply "nothing known yet"
@@ -601,11 +613,7 @@ def saved_session_scope() -> Tuple[str, dict[str, str]]:
         control = _bound_control_url(saved)
     except Exception:  # noqa: BLE001
         control = ""
-    identity = {
-        key: str(saved.get(key) or "").strip()
-        for key in ("organization_id", "member_id", "device_id", "token_subject")
-    }
-    return control, identity
+    return control, _saved_scope_identity(saved)
 
 
 def saved_entitlement_snapshot() -> tuple[dict, Optional[str]]:
@@ -1082,6 +1090,7 @@ def configured(*, require_compute: bool = True) -> bool:
 def access_for_workspace(
     workspace_id: Optional[str], *, require_compute: bool = True,
     deadline: Optional[float] = None,
+    _bind_scope: Optional[Callable[[str, dict[str, str]], None]] = None,
 ) -> Tuple[str, str, str]:
     """Return ``(access_token, organization_id, compute_url)`` for a bound workspace.
 
@@ -1108,6 +1117,9 @@ def access_for_workspace(
             if require_compute and direct_compute else direct_compute
         )
         _check_deadline(deadline)
+        if _bind_scope is not None:
+            direct_control = os.environ.get("ENGRAPHIS_CLOUD_CONTROL_URL", "").strip()
+            _bind_scope(direct_control, _direct_scope_identity(direct_token, direct_org))
         return direct_token, direct_org, compute_url
 
     # Do not create the owner-only state directory merely to report an unconnected
@@ -1154,6 +1166,7 @@ def access_for_workspace(
             raise CloudSessionError(
                 "Connect this installation to Engraphis Cloud first.", status=401
             )
+        scope_control = control
         control = _reachable_cloud_base_url(control)
         _check_deadline(deadline)
         # A compute outage must not block control-only services such as Jev or sync.
@@ -1259,4 +1272,6 @@ def access_for_workspace(
                 refresh_unusable=True,
             ) from exc
         _check_deadline(deadline)
+        if _bind_scope is not None:
+            _bind_scope(scope_control, _saved_scope_identity(updated))
         return access, organization_id, compute

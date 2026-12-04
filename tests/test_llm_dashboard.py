@@ -373,15 +373,12 @@ def test_managed_llm_client_authenticates_with_rotating_cloud_session(monkeypatc
         "validate_cloud_base_url",
         lambda url: url,
     )
-    monkeypatch.setattr(
-        cloud_session,
-        "access_for_workspace",
-        lambda ws, require_compute=False, deadline=None: (
-            "rotating-cloud-token",
-            "org_pro",
-            None,
-        ),
-    )
+    def access(_ws, require_compute=False, deadline=None, _bind_scope=None):
+        if _bind_scope:
+            _bind_scope(*cloud_session.saved_session_scope())
+        return "rotating-cloud-token", "org_pro", None
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", access)
 
     captured = {}
 
@@ -582,7 +579,7 @@ def test_managed_provider_never_sends_byok_api_key_to_cloud(monkeypatch):
 
     captured: dict = {}
 
-    def _fake_managed_auth(self, timeout=None):
+    def _fake_managed_auth(self, timeout=None, *, expected_scope=None):
         return ("cloud-rotating-token", "https://api.engraphis.com/v1/llm")
 
     def _fake_compat(

@@ -99,6 +99,17 @@ def _extract_next_release(mapping: dict[str, Any]) -> Optional[float]:
 ManagedScope = tuple[str, str, str]
 
 
+def managed_scope_key(control_url: str, identity: dict[str, str]) -> ManagedScope:
+    organization_id = str(identity.get("organization_id") or "").strip()
+    subject = "|".join(
+        str(identity.get(key) or "").strip()
+        for key in ("member_id", "device_id", "token_subject")
+    )
+    return str(control_url or "").strip().rstrip("/"), organization_id, (
+        identity.get("credential_fingerprint") or subject
+    )
+
+
 def managed_session_scope() -> ManagedScope:
     """Return a non-secret, *stable* scope tuple ``(control_url, org_id, identity)``.
 
@@ -114,13 +125,7 @@ def managed_session_scope() -> ManagedScope:
     try:
         from engraphis import cloud_session
 
-        control_url, ident = cloud_session.saved_session_scope()
-        org_id = str(ident.get("organization_id") or "").strip()
-        identity = "|".join(
-            str(ident.get(key) or "").strip()
-            for key in ("member_id", "device_id", "token_subject")
-        )
-        return (str(control_url or "").strip(), org_id, ident.get("credential_fingerprint") or identity)
+        return managed_scope_key(*cloud_session.saved_session_scope())
     except Exception:  # noqa: BLE001
         return ("", "", "")
 

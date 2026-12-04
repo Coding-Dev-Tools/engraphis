@@ -59,7 +59,13 @@ def _wire_managed_session(monkeypatch):
     monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.com")
     monkeypatch.setattr(cloud_session, "saved_entitlement", lambda: {"plan": "pro", "status": "active", "cloud_access_active": True})
     monkeypatch.setattr(hosted_client, "validate_cloud_base_url", lambda url: url)
-    monkeypatch.setattr(cloud_session, "access_for_workspace", lambda ws, require_compute=False, deadline=None: ("rotating-token", "org_pro", None))
+    def access(_ws, require_compute=False, deadline=None, _bind_scope=None):
+        url, identity_org, identity = managed_allowance_tracker().scope()
+        if _bind_scope:
+            _bind_scope(url, {"organization_id": identity_org, "credential_fingerprint": identity})
+        return "rotating-token", "org_pro", None
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", access)
 
 
 def _json_resp(status: int, payload: dict, url: str = "https://api.engraphis.com/v1/llm/chat/completions", headers=None):
@@ -232,6 +238,32 @@ def test_inflight_completion_does_not_change_reconnected_account_allowance(
     account[0] = _SCOPE
     assert tracker.snapshot()["remaining_requests"] == (0 if exhausted else 3)
     assert tracker.snapshot()["exhausted"] is exhausted
+
+
+@pytest.mark.parametrize("extract", [False, True])
+def test_managed_user_switch_cannot_bind_another_accounts_response(monkeypatch, clock, extract):
+    from engraphis import cloud_session
+
+    _wire_managed_session(monkeypatch)
+
+    def wrong_member(_workspace, **kwargs):
+        # The local scope can already be back to the first member when auth returns.
+        kwargs["_bind_scope"](_SCOPE[0], {
+            "organization_id": _SCOPE[1], "member_id": "another_member",
+        })
+        return "dummy-access", _SCOPE[1], None
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", wrong_member)
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(
+            client._http, "post", lambda *a, **kw: pytest.fail("unbound account reached transport"),
+        )
+        with pytest.raises(_LLMProviderError) as exc:
+            if extract:
+                client.extract_json("One fact.", {"type": "object"})
+            else:
+                client.chat([{"role": "user", "content": "One fact."}], use_cache=True)
+        assert exc.value.status == 401
 
 
 def test_inflight_usage_refresh_leaves_reconnected_account_allowance_untouched(
@@ -740,7 +772,7 @@ def test_oversize_extraction_falls_back_to_marked_chunks_without_any_call(monkey
         assert llm_client.managed_messages_fit(one, max_bytes=10**9) is True
         assert llm_client.managed_messages_fit(one) is False
     auth_calls: list[int] = []
-    monkeypatch.setattr(llm_client, "_managed_auth", lambda timeout=None: auth_calls.append(1) or ("t", "https://api.engraphis.com/v1/llm"))
+    monkeypatch.setattr(llm_client, "_managed_auth", lambda timeout=None, **kwargs: auth_calls.append(1) or ("t", "https://api.engraphis.com/v1/llm"))
 
     def forbidden_post(*_args, **_kwargs):
         raise AssertionError("oversize extraction input must never reach the network")

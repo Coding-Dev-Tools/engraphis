@@ -31,6 +31,7 @@ from engraphis.llm.budget import (
     LLMResultCache,
     llm_result_cache,
     managed_allowance_tracker,
+    managed_scope_key,
     managed_session_scope as _managed_session_scope,
     ManagedScope,
 )
@@ -521,7 +522,9 @@ def _resolve_managed_model(model: Optional[str] = None) -> str:
     return DEFAULT_MANAGED_MODEL if (not resolved or (model is None and resolved == "gpt-4o-mini")) else resolved
 
 
-def _managed_auth(timeout: Optional[float] = None) -> tuple[str, str]:
+def _managed_auth(
+    timeout: Optional[float] = None, *, expected_scope: Optional[ManagedScope] = None,
+) -> tuple[str, str]:
     """Resolve a live rotating Cloud session token and the credential-bound LLM base URL."""
     import time as _time
 
@@ -535,10 +538,16 @@ def _managed_auth(timeout: Optional[float] = None) -> tuple[str, str]:
         )
     budget = float(timeout) if timeout is not None and timeout > 0 else 15.0
     deadline = _time.monotonic() + min(max(budget, 1.0), 60.0)
+    expected = _managed_session_scope() if expected_scope is None else expected_scope
+    bound: list[ManagedScope] = []
+
+    def bind_scope(control_url: str, identity: dict[str, str]) -> None:
+        bound.append(managed_scope_key(control_url, identity))
+
     try:
         before = validate_cloud_base_url(cloud_session.credential_bound_control_url())
         token, _organization, _compute = cloud_session.access_for_workspace(
-            None, require_compute=False, deadline=deadline
+            None, require_compute=False, deadline=deadline, _bind_scope=bind_scope,
         )
         control = validate_cloud_base_url(cloud_session.credential_bound_control_url())
     except TimeoutError:
@@ -548,7 +557,7 @@ def _managed_auth(timeout: Optional[float] = None) -> tuple[str, str]:
         raise _LLMProviderError(
             status=status if isinstance(status, int) and 400 <= status <= 599 else 401
         ) from None
-    if not before or control != before:
+    if not before or control != before or bound != [expected]:
         raise _LLMProviderError(status=401)
     return token, validate_llm_base_url(control.rstrip("/") + "/v1/llm")
 
@@ -558,7 +567,7 @@ def _fetch_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -
     budget = min(max(float(timeout), 1.0), 15.0) if timeout is not None and timeout > 0 else 10.0
     tracker = managed_allowance_tracker()
     scope = tracker.scope()
-    token, base_url = _managed_auth(timeout=budget)
+    token, base_url = _managed_auth(timeout=budget, expected_scope=scope)
     if tracker.scope() != scope:
         raise _LLMProviderError(status=401)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
@@ -748,8 +757,11 @@ class LLMClient:
             self._byok_scope_tag = tag
         return (self.base_url, tag, str(self.effort or ""))
 
-    def _cache_lookup(self, op_kind: str, model_profile: str, payload: Any) -> tuple[tuple[str, ...], tuple[str, str, str, str], bool, Any]:
-        scope = self._cache_scope()
+    def _cache_lookup(
+        self, op_kind: str, model_profile: str, payload: Any, *,
+        managed_scope: Optional[ManagedScope] = None,
+    ) -> tuple[tuple[str, ...], tuple[str, str, str, str], bool, Any]:
+        scope = self._cache_scope() if managed_scope is None else managed_scope
         if self.provider == "managed":
             llm_result_cache().sync_scope(scope)
         key = LLMResultCache.make_key(op_kind, self.provider, model_profile, payload, scope=scope)
@@ -786,9 +798,11 @@ class LLMClient:
 
     # ── Public API ──────────────────────────────────────────────────────────
 
-    def _resolve_managed_auth(self, timeout: Optional[float] = None) -> tuple[str, str]:
+    def _resolve_managed_auth(
+        self, timeout: Optional[float] = None, *, expected_scope: Optional[ManagedScope] = None,
+    ) -> tuple[str, str]:
         """Resolve a live rotating Cloud session token and credential-bound control URL."""
-        return _managed_auth(timeout)
+        return _managed_auth(timeout, expected_scope=expected_scope)
 
     def chat(
         self,
@@ -803,6 +817,7 @@ class LLMClient:
         response_format: Optional[dict[str, Any]] = None,
         use_cache: bool = False,
         truncate: bool = True,
+        _expected_scope: Optional[ManagedScope] = None,
     ) -> str:
         """Send a chat request and return the assistant's text reply.
 
@@ -817,21 +832,27 @@ class LLMClient:
                 raise ManagedInputTooLarge()
         effective_profile = _normalize_managed_profile(profile) or self.profile
         effective_priority = (priority or self.default_priority or "interactive").strip().lower()
+        tracker = managed_allowance_tracker()
+        request_scope = tracker.scope() if self.provider == "managed" else None
+        if _expected_scope is not None and request_scope != _expected_scope:
+            raise _LLMProviderError(status=401)
         cache_ctx: Optional[tuple[Any, tuple[str, ...], tuple[str, str, str, str]]] = None
         if use_cache:
             payload = {"system": system, "messages": messages, "temperature": temperature, "max_tokens": max_tokens, "response_format": response_format}
-            scope, key, hit, cached = self._cache_lookup("chat", self._cache_model_tag(effective_profile), payload)
+            scope, key, hit, cached = self._cache_lookup(
+                "chat", self._cache_model_tag(effective_profile), payload, managed_scope=request_scope,
+            )
             if hit and isinstance(cached, str):
                 return cached
             cache_ctx = (payload, scope, key)
 
         if self.provider == "managed":
-            tracker = managed_allowance_tracker()
-            request_scope = tracker.scope()
             allowed, reason = managed_admission(effective_priority, timeout=timeout, http=self._http)
             if not allowed:
                 raise _LLMProviderError(status=429, message=_MANAGED_HEADROOM_MESSAGE if reason == "headroom_reserved_for_interactive" else _MANAGED_EXHAUSTED_MESSAGE)
-            managed_key, managed_url = self._resolve_managed_auth(timeout=timeout)
+            managed_key, managed_url = self._resolve_managed_auth(
+                timeout=timeout, expected_scope=request_scope,
+            )
             if tracker.scope() != request_scope:
                 raise _LLMProviderError(status=401)
             compat_kwargs: dict[str, Any] = {
@@ -910,11 +931,15 @@ class LLMClient:
     ) -> Any:
         """Extract structured JSON from the LLM using a JSON schema constraint."""
         self._ensure_credentials()
+        request_scope = managed_allowance_tracker().scope() if self.provider == "managed" else None
         effective_profile = _normalize_managed_profile(profile) or self.profile
         cache_ctx: Optional[tuple[Any, tuple[str, ...], tuple[str, str, str, str]]] = None
         if use_cache:
             payload = {"prompt": prompt, "schema": schema}
-            scope, key, hit, cached = self._cache_lookup("extract_json", self._cache_model_tag(effective_profile), payload)
+            scope, key, hit, cached = self._cache_lookup(
+                "extract_json", self._cache_model_tag(effective_profile), payload,
+                managed_scope=request_scope,
+            )
             if hit:
                 return cached
             cache_ctx = (payload, scope, key)
@@ -935,6 +960,8 @@ class LLMClient:
             "system": system, "temperature": 0.0, "max_tokens": 8192, "timeout": timeout,
             "truncate": False,
         }
+        if request_scope is not None:
+            chat_kwargs["_expected_scope"] = request_scope
         if profile is not None:
             chat_kwargs["profile"] = profile
         if priority is not None:
