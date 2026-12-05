@@ -126,27 +126,29 @@ def _is_within(path: Path, root: Path) -> bool:
     return True
 
 
-def _git_worktree_root(target: Path) -> Optional[Path]:
-    """Find the selected worktree from its .git marker without running Git."""
+def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
+    """Find every enclosing worktree marker without running Git."""
     try:
         resolved = target.expanduser().resolve()
         if not resolved.is_dir():
-            return None
+            return ()
+        roots = []
         for candidate in (resolved, *resolved.parents):
             marker = candidate / ".git"
             if marker.is_dir() or marker.is_file():
-                return candidate
+                roots.append(candidate)
+        return tuple(roots)
     except (OSError, RuntimeError, ValueError):
         return None
-    return None
 
 
 def _resolve_git(target: Path) -> Optional[str]:
     """Find git by walking absolute PATH entries only.
 
-    Never searches the current directory or relative PATH entries, and skips every PATH
-    directory inside the selected worktree even when --repo targets a nested directory.
-    This prevents a repository-controlled git executable from winning PATH resolution.
+    Never searches the current directory or relative PATH entries, and skips PATH
+    directories inside every enclosing worktree, including nested repositories and linked
+    worktrees. This prevents a repository-controlled git executable from winning PATH
+    resolution.
     """
     is_windows = os.name == "nt"
     if is_windows:
@@ -161,21 +163,28 @@ def _resolve_git(target: Path) -> Optional[str]:
         return None
     except (RuntimeError, ValueError):
         return None
-    worktree_root = _git_worktree_root(resolved_target)
+    worktree_roots = _git_worktree_roots(resolved_target)
+    if worktree_roots is None:
+        return None
+
+    def is_repository_path(path: Path) -> bool:
+        return (
+            path == cwd
+            or _is_within(path, resolved_target)
+            or any(_is_within(path, root) for root in worktree_roots)
+        )
+
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if is_windows and len(entry) >= 2 and entry[0] == '"' and entry[-1] == '"':
             entry = entry[1:-1]
         if not entry or not os.path.isabs(entry):
             continue
         try:
+            lexical_folder = Path(os.path.abspath(entry))
             folder = Path(entry).resolve()
         except (OSError, RuntimeError):
             continue
-        if (
-            folder == cwd
-            or _is_within(folder, resolved_target)
-            or (worktree_root is not None and _is_within(folder, worktree_root))
-        ):
+        if is_repository_path(lexical_folder) or is_repository_path(folder):
             continue
         for name in names:
             candidate = folder / name
@@ -442,7 +451,7 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
             "id": "bitemporal_supersession",
             "title": "Bi-temporal supersession (JWT -> PASETO)",
             "passed": check1_passed,
-            "without_engraphis": "Flat context keeps both JWT and PASETO chunks with no validity state.",
+            "illustrative_risk": "A flat context can keep both JWT and PASETO chunks with no validity state.",
             "with_engraphis": (
                 "Returned active PASETO decision and preserved closed JWT record in supersedes history."
                 if check1_passed
@@ -453,7 +462,7 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
             "id": "scope_isolation",
             "title": "Repository scope isolation (checkout vs billing)",
             "passed": check2_passed,
-            "without_engraphis": "Flat vector store leaks billing webhook rules into checkout queries.",
+            "illustrative_risk": "A flat vector store can surface billing webhook rules in checkout queries.",
             "with_engraphis": (
                 "Zero billing leakage in checkout scope; exact recall preserved in billing scope."
                 if check2_passed
@@ -464,7 +473,7 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
             "id": "grounded_abstention",
             "title": "Grounded abstention on undocumented decision",
             "passed": check3_passed,
-            "without_engraphis": "Agent fabricates a plausible reason for Kafka from nearest neighbors.",
+            "illustrative_risk": "An agent can fabricate a plausible reason for Kafka from nearest neighbors.",
             "with_engraphis": (
                 "Explicitly abstained (grounded=false, 0 citations) instead of guessing."
                 if check3_passed
@@ -481,8 +490,9 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
         "elapsed_ms": elapsed_ms,
         "passed": passed_count == len(checks),
         "score": f"{passed_count}/{len(checks)}",
+        "baseline_measured": False,
         "checks": checks,
-        "repo_commit_available": commit_available,
+        "repo_commit_available": commit_available if repo_path is not None else None,
         "diagnostic_prompt": prompt,
         "test_url": AUDIT_URL,
     }
@@ -497,8 +507,12 @@ def render_terminal(report: dict[str, Any]) -> str:
     for check in report["checks"]:
         badge = "[PASS]" if check["passed"] else "[FAIL]"
         lines.append(f"{badge} {check['title']}")
-        lines.append(f"       Before (flat context): {check['without_engraphis']}")
-        lines.append(f"       After  (Engraphis):    {check['with_engraphis']}")
+        lines.append(f"       Illustrative flat-context risk (not measured): {check['illustrative_risk']}")
+        lines.append(f"       Engraphis check: {check['with_engraphis']}")
+    commit_available = report.get("repo_commit_available")
+    if commit_available is not None:
+        status = "available" if commit_available else "not available"
+        lines.extend(["", f"Recent local commit subject: {status} (text omitted)."])
     lines.extend(
         [
             "-" * 74,
@@ -528,6 +542,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     for check in report["checks"]:
         status = "PASS" if check["passed"] else "FAIL"
         lines.append(f"| {check['title']} | {status} | {check['with_engraphis']} |")
+    commit_available = report.get("repo_commit_available")
+    if commit_available is not None:
+        status = "available" if commit_available else "not available"
+        lines.extend(["", f"Recent local commit subject: {status} (text omitted)."])
     lines.extend(
         [
             "",
@@ -557,7 +575,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         default=None,
         help=(
             "Optional local git repository path (read-only) to report whether a usable recent "
-            "commit subject exists; repository text is never returned."
+            "commit subject exists; subject text is never returned."
         ),
     )
     fmt = parser.add_mutually_exclusive_group()

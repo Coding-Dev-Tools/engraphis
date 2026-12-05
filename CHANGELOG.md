@@ -6,8 +6,9 @@ All notable changes to Engraphis are documented here. Format loosely follows
 ## [Unreleased]
 
 - Add `engraphis-audit` (also `engraphis audit`): a 60-second offline, isolated in-memory check of
-  supersession, scope isolation and grounded abstention, with optional `--repo PATH` to anchor the
-  diagnostic prompt to a recent commit (git is resolved from absolute `PATH` entries only).
+  supersession, scope isolation and grounded abstention. Optional `--repo PATH` reports whether a
+  usable recent commit subject exists without returning its text; git is resolved from absolute
+  `PATH` entries only.
 - Add copy-paste MCP client recipes for Claude Code, Codex, Cursor, Cline, Zed and Windsurf under
   `docs/recipes/`.
 - Add `server.json` for MCP Registry publication.

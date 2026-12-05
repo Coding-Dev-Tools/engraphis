@@ -44,8 +44,12 @@ def test_run_audit_is_hermetically_isolated_from_host_env_and_encryption(
     assert report["offline"] is True
     assert report["passed"] is True
     assert report["score"] == "3/3"
+    assert report["baseline_measured"] is False
+    assert report["repo_commit_available"] is None
     assert len(report["checks"]) == 3
     assert all(check["passed"] for check in report["checks"])
+    assert all("illustrative_risk" in check for check in report["checks"])
+    assert all("without_engraphis" not in check for check in report["checks"])
     assert not sentinel_db.exists()
 
 
@@ -115,6 +119,10 @@ def test_audit_repo_flag_sanitizes_utf8_ansi_emdash_and_skips_bump_commits(tmp_p
     assert "\u2014" not in md
     terminal = audit.render_terminal(report)
     terminal.encode("ascii")
+    assert "Recent local commit subject: available (text omitted)." in terminal
+    assert "Recent local commit subject: available (text omitted)." in md
+    assert "migrate auth tokens" not in terminal
+    assert "migrate auth tokens" not in md
 
 
 def test_audit_repo_flag_fallbacks_for_missing_or_non_git_paths(tmp_path: Path) -> None:
@@ -296,6 +304,74 @@ def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
     _prompt, available = audit.build_diagnostic_prompt(subdirectory)
     assert available is True
     assert audit._read_recent_git_subject(subdirectory) == "feat: keep repository context scoped"
+
+
+def test_resolve_git_ignores_enclosing_repo_for_nested_worktree(
+    tmp_path: Path, monkeypatch
+) -> None:
+    real = audit._resolve_git(tmp_path / "elsewhere")
+    if real is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    repo = tmp_path / "outer-repo"
+    _init_repo_with_commit(repo, "feat: keep linked worktree context scoped")
+    nested = repo / "vendor" / "nested-worktree"
+    nested.parent.mkdir(parents=True)
+    _git(repo, "worktree", "add", "--detach", str(nested), "HEAD")
+
+    if os.name == "nt":
+        shutil.copyfile(sys.executable, repo / "git.exe")
+    else:
+        planted = repo / "git"
+        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        planted.chmod(0o755)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(repo), str(Path(real).parent)]))
+
+    resolved = audit._resolve_git(nested)
+    assert resolved is not None
+    assert Path(resolved).resolve() == Path(real).resolve()
+    assert audit._read_recent_git_subject(nested) == "feat: keep linked worktree context scoped"
+
+
+def test_resolve_git_skips_repo_path_symlink_to_external_directory(
+    tmp_path: Path, monkeypatch
+) -> None:
+    real = audit._resolve_git(tmp_path / "elsewhere")
+    if real is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    repo = tmp_path / "symlink-repo"
+    _init_repo_with_commit(repo, "feat: resolve path aliases safely")
+    external_bin = tmp_path / "external-bin"
+    external_bin.mkdir()
+    if os.name == "nt":
+        shutil.copyfile(sys.executable, external_bin / "git.exe")
+    else:
+        fake_git = external_bin / "git"
+        fake_git.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        fake_git.chmod(0o755)
+    alias = repo / "bin"
+    try:
+        alias.symlink_to(external_bin, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks are unavailable: {exc}")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(alias), str(Path(real).parent)]))
+
+    resolved = audit._resolve_git(repo)
+    assert resolved is not None
+    assert Path(resolved).resolve() == Path(real).resolve()
+
+
+def test_resolve_git_fails_closed_when_worktree_markers_cannot_be_inspected(
+    monkeypatch, tmp_path: Path
+) -> None:
+    real = audit._resolve_git(tmp_path / "elsewhere")
+    if real is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    monkeypatch.setattr(audit, "_git_worktree_roots", lambda _target: None)
+    assert audit._resolve_git(tmp_path) is None
 
 
 def test_git_subject_output_is_bounded_before_python_buffers_it(
