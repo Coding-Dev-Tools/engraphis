@@ -6,7 +6,7 @@
     "python": "3.11.17",
     "vector_backend": "numpy"
   },
-  "generated_on": "2026-12-03",
+  "generated_on": "2026-12-05",
   "privacy": {
     "contains_answers": false,
     "contains_customer_data": false,
@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "168b883ee92bd811af071207958843857cfeeba2a246d8d4552961a24d3bca37",
+    "digest": "ed28d21ebf2a6c34620081f451f03a22ddafc41424d5601cc94d9d12db129b5c",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -192,8 +192,8 @@
       "engraphis/factory.py": "f2940d7d7094b985cae59d1858367e3a950be3bfe321cd5f9edabfdf5c1957a9",
       "engraphis/file_guard.py": "44eccaeca3afef7149bfdfea2321c325472253ee39a9e0bc24c720b3da3d685b",
       "engraphis/graphdata.py": "f5dc93395f52203c66deaeec8bc58d5c1f990a35a535151e0b9a84cecf7d8430",
-      "engraphis/hooks.py": "48e7cf98364de19358eb50d19bcc077616302ad6de316b5087bc9533852b1c84",
-      "engraphis/hooks_cli.py": "59cbdbdbc0f18fc195091289153bcbf2223026a81b52b4bc7f8eb09c8e384dea",
+      "engraphis/hooks.py": "ef900c7a14d5553039659f6c4a11d0fa5c336108facaaa64680f34ebe788a743",
+      "engraphis/hooks_cli.py": "2f58f72bdf6ff9fa67438342c98abc3cf43c348f0664fc0db22e808037b87996",
       "engraphis/hosted_client.py": "6a81afd9b40fb783cc9809ebb2dfd23539bc8ae614e03ad9a5b98ed5014fefcd",
       "engraphis/http_deadline.py": "943435334c43780b3ddfe45d79e025d1a86da26c3450e8f148d46bd694ac7a86",
       "engraphis/http_security.py": "5cd96551778d7a964ce1d87c6bce032a5e70c7a1779fb2f6731432b96f5f069b",
@@ -208,7 +208,7 @@
       "engraphis/mcp_classic_cli.py": "778122b121a1c654b8f85810fad05d9c8d7799cf13903d7dc274938b51008da0",
       "engraphis/mcp_cli.py": "f94e63805aa05cb913e48200819473b86b9623b2b958578f41f025adb0f1a21e",
       "engraphis/mcp_http_cli.py": "c0605c53ff53ffde8d98d02ca2812e3c2c792a34e260b0a197433fb0ed2455af",
-      "engraphis/mcp_server.py": "f7aacd4846a506edde59c5ccd163e0bc1acbd06a00075d95d80aeabd84283ea0",
+      "engraphis/mcp_server.py": "2983dc4b97c69dd6bf7f972839389d4883cd871fcaafb48d2300c99823e79e42",
       "engraphis/mcp_stdio_bridge.py": "a2e64883f4737415c633e9a69c1f3bdafe1860e1ee97d579dfc16814dd36c480",
       "engraphis/models.py": "6e76e97db0aca3805c6f582ea78cc6e1c0ccd2665e16fd8ab81eb91b94141b51",
       "engraphis/netutil.py": "15cd7c9d0792b5a95d0a722d94e433cf6d07182777f26bdf19f047270673b08b",
