@@ -28,4 +28,4 @@ Paste the full env block printed by `engraphis-init` (`ENGRAPHIS_DB_PATH`, plus 
 }
 ```
 
-Run the offline 60-second check anytime: `engraphis-audit --repo .` (new in the next release after 1.7.14; until then run `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@adff3ecea3d8a812de35c26743f19230ce126581 engraphis-audit --repo .`)
+Run the offline 60-second check anytime: `engraphis-audit --repo .` (new in the next release after 1.7.14; until then run `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@50accfb5658b1470b57e2caceb4dc2358b1f8348 engraphis-audit --repo .`)
