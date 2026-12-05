@@ -1111,4 +1111,29 @@ def test_ping_scopes_short_timeout_to_managed_provider_only(monkeypatch):
     ]
 
 
+def test_resolve_managed_auth_maps_oserror_to_unreachable(monkeypatch):
+    """Network/socket OSError during managed token refresh reports unreachable, not HTTP 401."""
+    from engraphis import cloud_session
+    from engraphis.llm import client as llm_client
+
+    monkeypatch.setattr(llm_client, "managed_cloud_session_configured", lambda: True)
+    monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.com")
+    monkeypatch.setattr(
+        "engraphis.hosted_client.validate_cloud_base_url",
+        lambda url: url,
+    )
+
+    def _raise_oserror(*args, **kwargs):
+        raise ConnectionRefusedError("network unreachable")
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", _raise_oserror)
+
+    with llm_client.LLMClient(provider="managed") as llm:
+        with pytest.raises(llm_client._LLMProviderError) as exc_info:
+            llm._resolve_managed_auth()
+        assert exc_info.value.unreachable is True
+        assert exc_info.value.status is None
+
+
+
 

@@ -315,7 +315,7 @@ class LLMClient:
             control = validate_cloud_base_url(cloud_session.credential_bound_control_url())
         except TimeoutError:
             raise
-        except CloudUrlUnresolved:
+        except (CloudUrlUnresolved, OSError):
             raise _LLMProviderError(unreachable=True) from None
         except Exception as exc:  # noqa: BLE001
             status = getattr(exc, "status", None)
