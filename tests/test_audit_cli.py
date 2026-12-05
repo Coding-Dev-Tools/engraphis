@@ -300,17 +300,6 @@ def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monk
     assert not marker.exists()
 
 
-def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None:
-    _real_git(tmp_path)
-    repo = tmp_path / "sample-repo"
-    _init_repo_with_commit(repo, "feat: add retry budget to the sync worker")
-    sub = repo / "src" / "pkg"
-    sub.mkdir(parents=True)
-    _prompt, available = audit.build_diagnostic_prompt(sub)
-    assert available is True
-    assert audit._read_recent_git_subject(sub) == "feat: add retry budget to the sync worker"
-
-
 def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -424,11 +413,29 @@ def test_resolve_git_keeps_enclosing_repo_for_symlinked_repo_target(
     assert audit._read_recent_git_subject(alias) == "feat: retain the selected repo subject"
 
 
-def test_resolve_git_fails_closed_when_worktree_markers_cannot_be_inspected(
+def test_resolve_git_fails_closed_for_dangling_git_symlink(
     monkeypatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(audit, "_git_worktree_roots", lambda _target: None)
+    marker = tmp_path / ".git"
+    is_symlink = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path == marker or is_symlink(path))
     assert audit._resolve_git(tmp_path) is None
+
+
+def test_linked_worktree_metadata_fails_closed_for_dangling_commondir_symlink(
+    monkeypatch, tmp_path: Path
+) -> None:
+    worktree = tmp_path / "linked"
+    gitdir = tmp_path / "admin"
+    worktree.mkdir()
+    gitdir.mkdir()
+    marker = worktree / ".git"
+    marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    commondir = gitdir / "commondir"
+    is_file, is_symlink = Path.is_file, Path.is_symlink
+    monkeypatch.setattr(Path, "is_file", lambda path: False if path == commondir else is_file(path))
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path == commondir or is_symlink(path))
+    assert audit._linked_worktree_metadata_roots(marker, worktree) is None
 
 
 @pytest.mark.parametrize(

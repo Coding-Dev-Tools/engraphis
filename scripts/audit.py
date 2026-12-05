@@ -146,6 +146,8 @@ def _linked_worktree_metadata_roots(marker: Path, worktree_root: Path) -> Option
         if not gitdir.is_dir():
             return None
         commondir_file = gitdir / "commondir"
+        if commondir_file.is_symlink() and not commondir_file.is_file():
+            return None
         commondir = (
             _git_pointer(commondir_file, gitdir)
             if commondir_file.is_file()
@@ -179,7 +181,7 @@ def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
                     for root in metadata_roots:
                         if root not in roots:
                             roots.append(root)
-            elif marker.exists():
+            elif marker.exists() or marker.is_symlink():
                 return None
         return tuple(roots)
     except (OSError, RuntimeError, ValueError):
