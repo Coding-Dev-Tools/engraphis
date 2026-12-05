@@ -130,9 +130,9 @@ See [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis
 - [Document import](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/DOCUMENT_IMPORT.md)
 - [Cloud Sync](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/SYNC.md)
 - [Pi extension](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/integrations/pi/README.md)
-- [Spec Crawl and Spec Studio](https://github.com/Coding-Dev-Tools/engraphis/blob/8c0bf3f935c154b5cbe6674cea97188077da1d6a/docs/SPEC_CRAWL.md)
+- [Spec Crawl and Spec Studio](https://github.com/Coding-Dev-Tools/engraphis/blob/99af3855bd6b685cbac4a4489b44b3c374129053/docs/SPEC_CRAWL.md)
 - [Memory write review](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/WRITE_REVIEW.md)
-- [Coding-agent file protection](https://github.com/Coding-Dev-Tools/engraphis/blob/8c0bf3f935c154b5cbe6674cea97188077da1d6a/docs/FILE_PROTECTION.md)
+- [Coding-agent file protection](https://github.com/Coding-Dev-Tools/engraphis/blob/99af3855bd6b685cbac4a4489b44b3c374129053/docs/FILE_PROTECTION.md)
 - [Security policy](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/SECURITY.md)
 - [Hosted plans and licensing](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md)
 

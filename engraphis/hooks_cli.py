@@ -113,15 +113,22 @@ def _read_bounded_stdin() -> str:
 
 
 def _read_bounded_file(path_str: str) -> str:
+    from engraphis.hooks import _has_link_indirection
+
     path = Path(path_str).expanduser()
-    if path.is_symlink():
+    if _has_link_indirection(path):
         raise ValueError(f"refusing to read symlinked capture input: {path}")
+    lstat = os.lstat(path)
+    if not stat.S_ISREG(lstat.st_mode):
+        raise ValueError(f"capture input must be a regular file: {path}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"capture input must be a regular file: {path}")
+        if (st.st_dev, st.st_ino) != (lstat.st_dev, lstat.st_ino):
+            raise ValueError(f"capture input changed during open: {path}")
         chunks: list[bytes] = []
         remaining = _MAX_HOOK_INPUT_BYTES
         while remaining > 0:
@@ -190,6 +197,16 @@ def _open_service(
     raw_embed_dim = getattr(settings, "embed_dim", None)
     embed_dim = int(raw_embed_dim) if raw_embed_dim else 384
     embed_model = (settings.embed_model or None) if needs_embeddings else None
+    if hook_mode and embed_model is not None:
+        normalized_model = str(embed_model).strip().lower()
+        embed_provider = str(
+            os.environ.get("ENGRAPHIS_EMBED_PROVIDER") or getattr(settings, "embed_provider", "") or ""
+        ).strip().lower()
+        if (
+            embed_provider not in ("", "local", "deterministic", "sentence-transformers", "st")
+            or normalized_model.startswith(("api:", "openai:", "nvidia:", "nvidia-nim:", "nim:", "http://", "https://"))
+        ):
+            embed_model = None
     rerank_model = (
         (getattr(settings, "rerank_model", None) or None)
         if (use_reranker and needs_embeddings and not hook_mode)

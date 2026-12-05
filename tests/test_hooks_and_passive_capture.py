@@ -95,7 +95,7 @@ def test_stage_passive_capture_rejects_secrets_and_deduplicates(tmp_path: Path) 
     try:
         secret_tok = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5"
         aws_key = "AKIA" + "IOSFODNN7EXAMPLE"
-        dsn = "postgresql://admin:supersecretpass123@db.internal:5432/prod"
+        dsn = "postgresql://" + "admin:supersecretpass123" + "@db.internal:5432/prod"
         prose = "\n".join([
             f"- Always set GITHUB_TOKEN={secret_tok} before running the CI release workflow.",
             f"- Never hardcode {aws_key} into terraform templates for production deploys.",
