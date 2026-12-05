@@ -82,8 +82,8 @@ def _is_loopback_url(url: str) -> bool:
         return False
 
 
-def _validate_preset_base_url(value: str) -> str:
-    """Validate an opt-in preset embedding base URL without reflecting it in errors."""
+def _validate_base_url(value: str, *, allow_credentials_and_query: bool = False) -> str:
+    """Validate an embedding base URL without reflecting it in errors."""
     raw = str(value or "")
     if not raw or raw != raw.strip() or any(
         char.isspace() or ord(char) < 32 or ord(char) == 127 for char in raw
@@ -102,19 +102,28 @@ def _validate_preset_base_url(value: str) -> str:
         raise ValueError("embedding base URL must use HTTPS unless it targets loopback")
     if port is not None and not 1 <= port <= 65535:
         raise ValueError("embedding base URL has an invalid port")
-    if parts.username is not None or parts.password is not None:
-        raise ValueError("embedding base URL must not contain embedded credentials")
     if "\\" in parts.netloc or any(char.isspace() for char in parts.netloc):
         raise ValueError("embedding base URL contains an invalid host")
-    if parts.query or parts.fragment:
-        raise ValueError("embedding base URL must not contain a query string or fragment")
     try:
         addr = ipaddress.ip_address(hostname.strip("[]"))
     except ValueError:
         addr = None
     if addr is not None and (addr.is_link_local or addr.is_unspecified or addr.is_multicast):
         raise ValueError("embedding base URL targets a disallowed IP address")
-    return urlunsplit((scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    if not allow_credentials_and_query:
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("embedding base URL must not contain embedded credentials")
+        if parts.query or parts.fragment:
+            raise ValueError("embedding base URL must not contain a query string or fragment")
+        return urlunsplit((scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    if parts.fragment:
+        raise ValueError("embedding base URL must not contain a fragment")
+    return raw
+
+
+def _validate_preset_base_url(value: str) -> str:
+    """Validate an opt-in preset embedding base URL without reflecting it in errors."""
+    return _validate_base_url(value, allow_credentials_and_query=False)
 
 
 class ApiEmbedder:
@@ -170,7 +179,10 @@ class ApiEmbedder:
         embedding_identity: Optional[str] = None,
     ) -> None:
         self.model = model
-        self._base_url = _validate_preset_base_url((base_url or _DEFAULT_BASE_URL).strip())
+        self._base_url = _validate_base_url(
+            (base_url or _DEFAULT_BASE_URL).strip(),
+            allow_credentials_and_query=True,
+        )
         self._space_version = (space_version or "").strip()
         self._api_key_env = (api_key_env or _DEFAULT_API_KEY_ENV).strip()
         if api_key is not None:
