@@ -39,4 +39,4 @@ alwaysApply: true
 At the start of a task, call engraphis_session and engraphis_recall_context for this repo before proposing architectural changes. When a design constraint changes, record the updated decision with engraphis_remember and explain what it supersedes. Never invent decision history when recall abstains.
 ```
 
-Run the offline 60-second check anytime: `engraphis-audit --repo .` (new in the next release after 1.7.14; until then run `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@f53ae169433251fd5f6bdbd7c13c34a1f4e4e5c9 engraphis-audit --repo .`)
+Run the offline 60-second check anytime: `engraphis-audit --repo .` (new in the next release after 1.7.14; until then run `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@1dd20c8d3e31838bd555dac9560ea617e7b47dac engraphis-audit --repo .`)
