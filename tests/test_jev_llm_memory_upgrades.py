@@ -649,6 +649,7 @@ def test_source_safety_projection_treats_missing_and_legacy_labels_as_secret():
 
 def test_mcp_conflict_review_and_grounded_forward_params_and_enforce_consent(monkeypatch, tmp_path):
     """MCP wrappers forward new Jev/grounded parameters and reject invalid remote consent."""
+    pytest.importorskip("mcp")
     import json
     from engraphis import mcp_server as srv
     from engraphis.service import MemoryService
