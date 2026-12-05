@@ -4378,6 +4378,7 @@ _CLOUD_ALLOWANCES_MAX_BYTES = 64 * 1024
 _CLOUD_ALLOWANCES_CACHE_MAX_ENTRIES = 16
 _CLOUD_ALLOWANCES_LOCK = threading.Lock()
 _CLOUD_ALLOWANCES_CACHE: dict[tuple[str, ...], dict] = {}
+_CLOUD_ALLOWANCES_CACHE_GENERATION = 0
 _CLOUD_ALLOWANCES_INFLIGHT_LOCKS: dict[tuple[str, ...], threading.Lock] = {}
 _CLOUD_ALLOWANCES_VENDOR_RE = re.compile(r"openrouter", re.IGNORECASE)
 
@@ -4389,8 +4390,10 @@ class _CloudAllowancesNoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _clear_cloud_allowances_cache() -> None:
     """Clear the process-local Cloud allowance cache (tests, denials, and reconnects)."""
+    global _CLOUD_ALLOWANCES_CACHE_GENERATION
     with _CLOUD_ALLOWANCES_LOCK:
         _CLOUD_ALLOWANCES_CACHE.clear()
+        _CLOUD_ALLOWANCES_CACHE_GENERATION += 1
 
 
 def _cloud_allowances_inflight_lock(key: tuple[str, ...]) -> threading.Lock:
@@ -4633,7 +4636,7 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
     deadline, cache healthy responses for 60s per session/org, and strip vendor names.
     """
     from engraphis import cloud_session
-    from engraphis.hosted_client import validate_cloud_base_url
+    from engraphis.hosted_client import CloudUrlUnresolved, validate_cloud_base_url
 
     response.headers["Cache-Control"] = "no-store"
     included = _entitlements.included_services()
@@ -4651,12 +4654,14 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
             "jev": _default_allowance_bucket(jev_limit, status),
         }
 
-    def _validated_control() -> str:
+    def _validated_control() -> tuple[str, str]:
         try:
             raw = cloud_session.credential_bound_control_url()
-            return validate_cloud_base_url(raw).rstrip("/") if raw else ""
+            return (validate_cloud_base_url(raw).rstrip("/"), "") if raw else ("", "unavailable")
+        except CloudUrlUnresolved:
+            return "", "offline"
         except (cloud_session.CloudSessionError, ValueError):
-            return ""
+            return "", "unavailable"
 
     try:
         is_configured = cloud_session.configured(require_compute=False)
@@ -4672,16 +4677,20 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
         return cached
 
     with _cloud_allowances_inflight_lock(cache_key):
+        before_key = _cloud_allowances_cache_key(plan, access_state)
         if not refresh and (
-            cached := _read_cached_cloud_allowances(_cloud_allowances_cache_key(plan, access_state))
+            cached := _read_cached_cloud_allowances(before_key)
         ) is not None:
             return cached
+        before_fp = before_key[4]
+        with _CLOUD_ALLOWANCES_LOCK:
+            before_gen = _CLOUD_ALLOWANCES_CACHE_GENERATION
 
         deadline = time.monotonic() + _CLOUD_ALLOWANCES_TIMEOUT_SECONDS
         checked_at = time.time()
-        before = _validated_control()
+        before, before_err = _validated_control()
         if not before:
-            return _fallback(True, "unavailable", checked_at)
+            return _fallback(True, before_err or "unavailable", checked_at)
         try:
             access_token, organization_id, _ = cloud_session.access_for_workspace(
                 None, require_compute=False, deadline=deadline,
@@ -4690,6 +4699,7 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
             exc_status = getattr(exc, "status", None)
             if exc_status in (401, 402, 403):
                 _record_authoritative_denial()
+                access_state = str(hosted_plan_summary().get("access_state") or access_state)
                 return _fallback(True, "unauthorized" if exc_status == 402 else "reconnect_required", checked_at)
             if exc_status == 409:
                 # Local session conditions (refresh lock, unsafe or invalid saved session), not
@@ -4697,9 +4707,9 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                 return _fallback(True, "unavailable", checked_at)
             return _fallback(True, "offline", checked_at)
 
-        after = _validated_control()
+        after, after_err = _validated_control()
         if not after or after != before or not access_token:
-            return _fallback(True, "unavailable", checked_at)
+            return _fallback(True, after_err or "unavailable", checked_at)
 
         llm_budget = min(max(0.0, deadline - time.monotonic()) / 2.0, _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
         llm_raw, llm_status = _fetch_cloud_usage_json(after, "/v1/llm/usage", access_token, time.monotonic() + llm_budget)
@@ -4724,19 +4734,29 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                 default_limit=jev_limit, fallback_status=jev_status if jev_status != "ok" else "unavailable",
             ),
         }
-        resolved_key = _cloud_allowances_cache_key(
-            plan, access_state,
-            organization_id=str(organization_id or "").strip() or cache_key[0],
-            control_url=after,
+        after_fp = _cloud_allowances_session_fingerprint()
+        resolved_key = (
+            str(organization_id or "").strip() or before_key[0],
+            after,
+            plan,
+            access_state,
+            after_fp,
         )
-        if llm_status == "ok" and jev_status == "ok" and resolved_key[0] and resolved_key[1]:
+        if (
+            llm_status == "ok"
+            and jev_status == "ok"
+            and resolved_key[0]
+            and resolved_key[1]
+            and after_fp == before_fp
+        ):
             with _CLOUD_ALLOWANCES_LOCK:
-                if len(_CLOUD_ALLOWANCES_CACHE) >= _CLOUD_ALLOWANCES_CACHE_MAX_ENTRIES:
-                    _CLOUD_ALLOWANCES_CACHE.clear()
-                _CLOUD_ALLOWANCES_CACHE[resolved_key] = {
-                    "monotonic": time.monotonic(),
-                    "payload": json.loads(json.dumps(payload)),
-                }
+                if _CLOUD_ALLOWANCES_CACHE_GENERATION == before_gen:
+                    if len(_CLOUD_ALLOWANCES_CACHE) >= _CLOUD_ALLOWANCES_CACHE_MAX_ENTRIES:
+                        _CLOUD_ALLOWANCES_CACHE.clear()
+                    _CLOUD_ALLOWANCES_CACHE[resolved_key] = {
+                        "monotonic": time.monotonic(),
+                        "payload": json.loads(json.dumps(payload)),
+                    }
         return payload
 
 

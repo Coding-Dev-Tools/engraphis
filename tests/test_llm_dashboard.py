@@ -1073,3 +1073,88 @@ def test_allowance_tile_survives_missing_bucket_and_words_each_status():
     assert "could not be reached" in tiles["offline"]["meta"]
     assert "could not be reached" not in tiles["unavailable"]["meta"]
     assert tiles["zeroLimit"]["value"].startswith("0 / 0 ")
+
+
+def test_cloud_allowances_dns_unresolved_reports_offline(monkeypatch):
+    """CloudUrlUnresolved (a ValueError subclass) must map to offline, not unavailable."""
+    from fastapi import Response
+    from engraphis import cloud_session, hosted_client
+    from engraphis.routes import v2_api
+
+    v2_api._clear_cloud_allowances_cache()
+    monkeypatch.setattr(v2_api, "hosted_plan_summary", lambda: {"plan": "pro", "access_state": "active"})
+    monkeypatch.setattr(cloud_session, "configured", lambda require_compute=False: True)
+    monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.test")
+    monkeypatch.setattr(
+        hosted_client,
+        "validate_cloud_base_url",
+        lambda url: (_ for _ in ()).throw(hosted_client.CloudUrlUnresolved("DNS offline")),
+    )
+
+    body = v2_api.get_cloud_allowances(Response(), refresh=True)
+    assert body["connected"] is True
+    assert body["llm"]["status"] == "offline"
+    assert body["jev"]["status"] == "offline"
+
+
+def test_cloud_allowances_refreshes_access_state_after_token_denial(monkeypatch):
+    """A 401/402/403 from access_for_workspace must return updated access_state, not stale active."""
+    from fastapi import Response
+    from engraphis import cloud_session, hosted_client
+    from engraphis.routes import v2_api
+
+    v2_api._clear_cloud_allowances_cache()
+    state = {"access_state": "active"}
+    monkeypatch.setattr(v2_api, "hosted_plan_summary", lambda: {"plan": "pro", "access_state": state["access_state"]})
+    monkeypatch.setattr(cloud_session, "configured", lambda require_compute=False: True)
+    monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.test")
+    monkeypatch.setattr(hosted_client, "validate_cloud_base_url", lambda url: url)
+
+    def _deny():
+        state["access_state"] = "unauthorized"
+
+    monkeypatch.setattr(v2_api, "_record_authoritative_denial", _deny)
+
+    monkeypatch.setattr(
+        cloud_session,
+        "access_for_workspace",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            cloud_session.CloudSessionError("billing required", status=402)
+        ),
+    )
+
+    body = v2_api.get_cloud_allowances(Response(), refresh=True)
+    assert body["access_state"] == "unauthorized"
+    assert body["llm"]["status"] == "unauthorized"
+
+
+def test_cloud_allowances_skips_cache_write_when_session_changes_midflight(monkeypatch):
+    """If the active session fingerprint changes mid-request, do not poison the new session's cache."""
+    from fastapi import Response
+    from engraphis import cloud_session, hosted_client
+    from engraphis.routes import v2_api
+
+    v2_api._clear_cloud_allowances_cache()
+    v2_api._AUTHORITATIVE_DENIAL_PENDING.clear()
+    fp = {"value": "session:user-a"}
+    monkeypatch.setattr(v2_api, "hosted_plan_summary", lambda: {"plan": "team", "access_state": "active"})
+    monkeypatch.setattr(cloud_session, "configured", lambda require_compute=False: True)
+    monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.test")
+    monkeypatch.setattr(hosted_client, "validate_cloud_base_url", lambda url: url)
+    monkeypatch.setattr(v2_api, "_cloud_allowances_session_fingerprint", lambda: fp["value"])
+
+    def _access(*a, **kw):
+        fp["value"] = "session:user-b"
+        return ("tok_a", "org_1", None)
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", _access)
+    monkeypatch.setattr(
+        v2_api,
+        "_fetch_cloud_usage_json",
+        lambda *a, **kw: ({"available": True, "limit": 100, "remaining_requests": 42, "remaining_decisions": 200}, "ok"),
+    )
+
+    body = v2_api.get_cloud_allowances(Response(), refresh=True)
+    assert body["llm"]["remaining"] == 42
+    assert len(v2_api._CLOUD_ALLOWANCES_CACHE) == 0
+
