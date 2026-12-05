@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "ed28d21ebf2a6c34620081f451f03a22ddafc41424d5601cc94d9d12db129b5c",
+    "digest": "dc25a3b641a3af637dcb0cc448f0f2fe6cb765d2f7f5f307eb5fe737d7259ba3",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -193,7 +193,7 @@
       "engraphis/file_guard.py": "44eccaeca3afef7149bfdfea2321c325472253ee39a9e0bc24c720b3da3d685b",
       "engraphis/graphdata.py": "f5dc93395f52203c66deaeec8bc58d5c1f990a35a535151e0b9a84cecf7d8430",
       "engraphis/hooks.py": "ef900c7a14d5553039659f6c4a11d0fa5c336108facaaa64680f34ebe788a743",
-      "engraphis/hooks_cli.py": "2f58f72bdf6ff9fa67438342c98abc3cf43c348f0664fc0db22e808037b87996",
+      "engraphis/hooks_cli.py": "0fa55d856206083bd7bfe47bd217cf8728b1e03f95ad6393d2366b868a0fa987",
       "engraphis/hosted_client.py": "6a81afd9b40fb783cc9809ebb2dfd23539bc8ae614e03ad9a5b98ed5014fefcd",
       "engraphis/http_deadline.py": "943435334c43780b3ddfe45d79e025d1a86da26c3450e8f148d46bd694ac7a86",
       "engraphis/http_security.py": "5cd96551778d7a964ce1d87c6bce032a5e70c7a1779fb2f6731432b96f5f069b",
