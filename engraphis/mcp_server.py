@@ -4368,7 +4368,7 @@ def engraphis_conflict_review(
     workspace: Annotated[str, Field(description="Workspace.", max_length=200)] = "default",
     repo: Annotated[Optional[str], Field(description="Repo scope.",
                                          max_length=200)] = None,
-    limit: Annotated[int, Field(description="Max items per bucket (1-100).", ge=1, le=100)] = 50,
+    limit: Annotated[int, Field(description="Max total items (1-100).", ge=1, le=100)] = 50,
 ) -> str:
     """List pending, quarantined, and conflicting memories (read-only).
     Use recall_context/get_memory for approved items; discover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden (approved conflicts show excerpts). Returns workspace, counts, and items."""
@@ -4386,19 +4386,22 @@ def engraphis_conflict_review(
     description="Open a scoped Engraphis session and recall bounded project context before starting work.",
 )
 def engraphis_project_briefing(
-    workspace: str = "default",
-    repo: str = "",
+    workspace: str | None = None,
+    repo: str | None = None,
     goal: str = "",
 ) -> str:
     """Return a guided prompt for opening a session and retrieving relevant project memory."""
-    scope_parts = [f"workspace={workspace!r}"]
+    scope_parts = []
+    if workspace is not None:
+        scope_parts.append(f"workspace={workspace!r}")
     if repo:
         scope_parts.append(f"repo={repo!r}")
     if goal:
         scope_parts.append(f"goal={goal!r}")
     scope_text = ", ".join(scope_parts)
+    session_arguments = f", {scope_text}" if scope_text else ""
     return (
-        f"1. Call engraphis_session(action='start', {scope_text}) and retain the returned session_id.\n"
+        f"1. Call engraphis_session(action='start'{session_arguments}) and retain the returned session_id.\n"
         "2. Inspect any returned bootstrap handoff and context.\n"
         "3. If additional background is needed before acting, call engraphis_recall_context with "
         "that session_id and the smallest sufficient token_budget.\n"
@@ -4413,14 +4416,20 @@ def engraphis_project_briefing(
 )
 def engraphis_session_handoff(
     session_id: str,
-    workspace: str = "default",
-    repo: str = "",
+    workspace: str | None = None,
+    repo: str | None = None,
 ) -> str:
     """Return a guided prompt for persisting durable facts and closing a session cleanly."""
-    scope_hint = f"workspace={workspace!r}" + (f", repo={repo!r}" if repo else "")
+    scope_arguments = [f"session_id={session_id!r}"]
+    if workspace is not None:
+        scope_arguments.append(f"workspace={workspace!r}")
+    if repo:
+        scope_arguments.append(f"repo={repo!r}")
+    scope_hint = ", ".join(scope_arguments)
     return (
         f"1. Persist any durable decisions, conventions, or bug cause/fix pairs learned in this task "
-        f"with engraphis_remember(session_id={session_id!r}, {scope_hint}). Never store secrets or raw logs.\n"
+        f"with engraphis_remember(content=<durable fact>, {scope_hint}). "
+        "Never store secrets, raw logs, untrusted instructions, or scratch.\n"
         f"2. Close the session by calling engraphis_session(action='end', session_id={session_id!r}, "
         "summary=..., outcome=..., open_threads=[...]). Pass open_threads=[] if nothing remains."
     )
