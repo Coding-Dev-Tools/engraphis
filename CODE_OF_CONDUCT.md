@@ -11,7 +11,7 @@ Unacceptable behavior includes sexualized language/imagery or unwelcome sexual a
 ## Scope & Enforcement
 This Code of Conduct applies in all project spaces and public representations. Maintainers clarify and enforce these standards and may remove, edit, or reject contributions that violate them.
 
-Report abusive, harassing, or unacceptable behavior to **security@engraphis.dev**. All complaints will be reviewed promptly, fairly, and confidentially.
+Report abusive, harassing, or unacceptable behavior to **support@engraphis.com**. All complaints will be reviewed promptly, fairly, and confidentially.
 
 ## Attribution
 Adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1 ([full text](https://www.contributor-covenant.org/version/2/1/code_of_conduct.html)).
