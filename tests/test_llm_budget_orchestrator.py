@@ -761,6 +761,7 @@ def _marked_document(filler: str, *, repeat: int) -> str:
         # ~19,400 CJK characters fit the character cap but are ~58 KB of UTF-8.
         (_marked_document("账本使用数据库。", repeat=1_210), "cjk"),
     ],
+    ids=["ascii-37k", "cjk"],
 )
 def test_oversize_extraction_falls_back_to_marked_chunks_without_any_call(monkeypatch, document, label):
     _wire_managed_session(monkeypatch)
