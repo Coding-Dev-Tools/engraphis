@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "ecad371d7f4d20477f5ccc4efa94ba64f57ef79f30a1a8302de019c3561fe6ff",
+    "digest": "456d9dcc431c19692e6a1d0fdeae630b6e9051ec6fcddb84dd3e47b55f64d496",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -111,7 +111,7 @@
       "engraphis/app.py": "44d68ad8c0ff46baed01978c9b04e40b8be5031609d5a69e205b7f05da3777fb",
       "engraphis/backends/__init__.py": "a9f22b9278362904166614081f1df78469d453601b298ce4e8afdba8a3722b25",
       "engraphis/backends/codegraph.py": "83e723a91068d23694092fbe00157fcb2597061d453eb36f955bf55bc5b4d35e",
-      "engraphis/backends/embedder_api.py": "c14abcc986dcb28853d571cb1381d695625f708cdc1fab03b2dbb228fece2d35",
+      "engraphis/backends/embedder_api.py": "61861d484f973ad73a87279cf0f35f4c51e2c24f0484387af1b7b864aca6c40c",
       "engraphis/backends/embedder_deterministic.py": "9837165b627cb7b65c8374ee14aaa1595e6b78f096013aaa5fcbe5041325302a",
       "engraphis/backends/embedder_st.py": "bcabf8cd047f465b4f7d8cf08ba0119538f5b0bb3f7410e4fa3247c4f1323f90",
       "engraphis/backends/encrypted_db.py": "c4516e4dbfe3901b23b68784180a15b7668042c925361e4089a905e73f190f6f",

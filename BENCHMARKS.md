@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-pr358-nvidia-embeddings-20261205r2.json`](docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embeddings-20261205r2.json) artifact. Its
+[`offline-fixtures-pr358-nvidia-embed-20261205r3.json`](docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embed-20261205r3.json) artifact. Its
 SHA-256 is
-`97404e3ae3b55263009d1b0b70812fdb4989be85932456bc50c650c1e054db13`, also recorded in the
+`a54913f4ca1ab1d2441ed36f2d6895b29f36362a090e13efb3956bab1278681c`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`ecad371d7f4d20477f5ccc4efa94ba64f57ef79f30a1a8302de019c3561fe6ff`. The artifact defines
+`456d9dcc431c19692e6a1d0fdeae630b6e9051ec6fcddb84dd3e47b55f64d496`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -126,7 +126,7 @@ producer manifest. The evidence does not qualify browser behavior, hosted servic
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embeddings-20261205r2.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embed-20261205r3.json
 ```
 
 The earlier release-review predecessors,
@@ -199,13 +199,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embeddings-20261205r2.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embed-20261205r3.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embeddings-20261205r2.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr358-nvidia-embed-20261205r3.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).
