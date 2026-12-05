@@ -127,16 +127,21 @@ def _is_within(path: Path, root: Path) -> bool:
 
 
 def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
-    """Find every enclosing worktree marker without running Git."""
+    """Find markers on both the requested and resolved paths without running Git."""
     try:
-        resolved = target.expanduser().resolve()
+        expanded = target.expanduser()
+        lexical = Path(os.path.abspath(expanded))
+        resolved = expanded.resolve()
         if not resolved.is_dir():
             return ()
         roots = []
-        for candidate in (resolved, *resolved.parents):
+        candidates = (*lexical.parents, lexical, *resolved.parents, resolved)
+        for candidate in candidates:
             marker = candidate / ".git"
             if marker.is_dir() or marker.is_file():
-                roots.append(candidate)
+                for root in (candidate, candidate.resolve()):
+                    if root not in roots:
+                        roots.append(root)
         return tuple(roots)
     except (OSError, RuntimeError, ValueError):
         return None
@@ -157,19 +162,22 @@ def _resolve_git(target: Path) -> Optional[str]:
     else:
         names = ["git"]
     try:
-        resolved_target = target.expanduser().resolve()
+        expanded_target = target.expanduser()
+        lexical_target = Path(os.path.abspath(expanded_target))
+        resolved_target = expanded_target.resolve()
         cwd = Path.cwd().resolve()
     except OSError:
         return None
     except (RuntimeError, ValueError):
         return None
-    worktree_roots = _git_worktree_roots(resolved_target)
+    worktree_roots = _git_worktree_roots(expanded_target)
     if worktree_roots is None:
         return None
 
     def is_repository_path(path: Path) -> bool:
         return (
             path == cwd
+            or _is_within(path, lexical_target)
             or _is_within(path, resolved_target)
             or any(_is_within(path, root) for root in worktree_roots)
         )
@@ -196,7 +204,8 @@ def _resolve_git(target: Path) -> Optional[str]:
 def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
     """Read the most recent non-merge commit subject from a local git repo (offline, read-only)."""
     try:
-        target = repo_path.expanduser().resolve()
+        requested_target = repo_path.expanduser()
+        target = requested_target.resolve()
         if not target.exists() or not target.is_dir():
             return None
     except (OSError, RuntimeError, ValueError):
@@ -209,7 +218,7 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
     env["GIT_ASKPASS"] = ""
     # No GIT_CEILING_DIRECTORIES: `--repo` may name a subdirectory of a repository, and
     # git's upward discovery from a path the user chose exposes nothing new.
-    git = _resolve_git(target)
+    git = _resolve_git(requested_target)
     if git is None:
         print("engraphis-audit: git not found on an absolute PATH entry; using generic prompt.",
               file=sys.stderr)
@@ -437,9 +446,14 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
             repo="checkout",
             k=5,
         )
-        grounded_flag = bool(abstain_res.get("grounded", False))
-        citations = list(abstain_res.get("citations") or [])
-        check3_passed = (not grounded_flag) and (len(citations) == 0)
+        check3_passed = (
+            isinstance(abstain_res, dict)
+            and abstain_res.get("grounded") is False
+            and abstain_res.get("abstained") is True
+            and abstain_res.get("answer") == ""
+            and isinstance(abstain_res.get("citations"), list)
+            and len(abstain_res["citations"]) == 0
+        )
     finally:
         service.close()
 

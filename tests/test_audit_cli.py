@@ -13,10 +13,26 @@ from scripts import audit, entry
 
 
 def _isolated_git_env() -> dict[str, str]:
-    env = dict(os.environ)
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     return env
+
+
+def test_isolated_git_env_drops_inherited_git_configuration(monkeypatch) -> None:
+    monkeypatch.setenv("GIT_DIR", "inherited-git-dir")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "inherited-hook-path")
+
+    env = _isolated_git_env()
+
+    assert "GIT_DIR" not in env
+    assert "GIT_CONFIG_COUNT" not in env
+    assert "GIT_CONFIG_KEY_0" not in env
+    assert "GIT_CONFIG_VALUE_0" not in env
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -364,6 +380,39 @@ def test_resolve_git_skips_repo_path_symlink_to_external_directory(
     assert Path(resolved).resolve() == Path(real).resolve()
 
 
+def test_resolve_git_keeps_enclosing_repo_for_symlinked_repo_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    real = audit._resolve_git(tmp_path / "elsewhere")
+    if real is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    outer = tmp_path / "outer-repo"
+    _init_repo_with_commit(outer, "feat: protect the enclosing repo boundary")
+    target_repo = tmp_path / "target-repo"
+    _init_repo_with_commit(target_repo, "feat: retain the selected repo subject")
+    alias = outer / "vendor" / "selected-repo"
+    alias.parent.mkdir(parents=True)
+    try:
+        alias.symlink_to(target_repo, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks are unavailable: {exc}")
+
+    if os.name == "nt":
+        shutil.copyfile(sys.executable, outer / "git.exe")
+    else:
+        planted = outer / "git"
+        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        planted.chmod(0o755)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(outer), str(Path(real).parent)]))
+
+    resolved = audit._resolve_git(alias)
+    assert resolved is not None
+    assert Path(resolved).resolve() == Path(real).resolve()
+    assert audit._read_recent_git_subject(alias) == "feat: retain the selected repo subject"
+
+
 def test_resolve_git_fails_closed_when_worktree_markers_cannot_be_inspected(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -372,6 +421,30 @@ def test_resolve_git_fails_closed_when_worktree_markers_cannot_be_inspected(
         pytest.skip("git is not installed on an absolute PATH entry")
     monkeypatch.setattr(audit, "_git_worktree_roots", lambda _target: None)
     assert audit._resolve_git(tmp_path) is None
+
+
+@pytest.mark.parametrize(
+    "malformed_response",
+    [
+        {},
+        {"grounded": False, "citations": []},
+        {"grounded": False, "abstained": True, "answer": "", "citations": None},
+        {"grounded": False, "abstained": True, "answer": None, "citations": []},
+    ],
+)
+def test_audit_does_not_pass_malformed_grounded_abstentions(
+    monkeypatch, malformed_response: dict[str, object]
+) -> None:
+    monkeypatch.setattr(
+        audit.MemoryService,
+        "grounded_recall",
+        lambda self, *args, **kwargs: malformed_response,
+    )
+
+    report = audit.run_audit()
+
+    assert report["checks"][2]["passed"] is False
+    assert report["passed"] is False
 
 
 def test_git_subject_output_is_bounded_before_python_buffers_it(
