@@ -126,8 +126,38 @@ def _is_within(path: Path, root: Path) -> bool:
     return True
 
 
+def _git_pointer(path: Path, base: Path, prefix: str = "") -> Path:
+    if path.stat().st_size > 4096:
+        raise ValueError("Git pointer file is too large")
+    value = path.read_text(encoding="utf-8").strip()
+    if prefix and not value.startswith(prefix):
+        raise ValueError("Git pointer has an invalid prefix")
+    value = value[len(prefix):].strip() if prefix else value
+    if not value or "\n" in value:
+        raise ValueError("Git pointer has an invalid path")
+    target = Path(value)
+    return (target if target.is_absolute() else base / target).resolve()
+
+
+def _linked_worktree_metadata_roots(marker: Path, worktree_root: Path) -> Optional[tuple[Path, ...]]:
+    """Resolve linked-worktree gitdir/commondir files without invoking Git."""
+    try:
+        gitdir = _git_pointer(marker, worktree_root, "gitdir: ")
+        if not gitdir.is_dir():
+            return None
+        commondir_file = gitdir / "commondir"
+        commondir = (
+            _git_pointer(commondir_file, gitdir)
+            if commondir_file.is_file()
+            else gitdir
+        )
+        return (gitdir, commondir) if commondir.is_dir() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
-    """Find markers on both the requested and resolved paths without running Git."""
+    """Find requested/resolved worktrees and linked Git metadata roots without Git."""
     try:
         expanded = target.expanduser()
         lexical = Path(os.path.abspath(expanded))
@@ -142,6 +172,15 @@ def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
                 for root in (candidate, candidate.resolve()):
                     if root not in roots:
                         roots.append(root)
+                if marker.is_file():
+                    metadata_roots = _linked_worktree_metadata_roots(marker, candidate.resolve())
+                    if metadata_roots is None:
+                        return None
+                    for root in metadata_roots:
+                        if root not in roots:
+                            roots.append(root)
+            elif marker.exists():
+                return None
         return tuple(roots)
     except (OSError, RuntimeError, ValueError):
         return None

@@ -253,10 +253,30 @@ def _init_repo_with_commit(repo: Path, subject: str) -> None:
     _git(repo, "commit", "-m", subject)
 
 
-def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monkeypatch) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
+def _real_git(tmp_path: Path) -> Path:
+    git = audit._resolve_git(tmp_path / "elsewhere")
+    if git is None:
         pytest.skip("git is not installed on an absolute PATH entry")
+    return Path(git)
+
+
+def _plant_git(directory: Path, name: str = "git") -> Path:
+    path = directory / (name + (".exe" if os.name == "nt" else ""))
+    if os.name == "nt":
+        shutil.copyfile(sys.executable, path)
+    else:
+        path.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        path.chmod(0o755)
+    return path
+
+
+def _assert_real_git(target: Path, expected: Path) -> None:
+    resolved = audit._resolve_git(target)
+    assert resolved is not None and Path(resolved).resolve() == expected.resolve()
+
+
+def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monkeypatch) -> None:
+    real = _real_git(tmp_path)
     repo = tmp_path / "evil-repo"
     _init_repo_with_commit(repo, "fix: rotate the staging signing key")
     marker = tmp_path / "executed.txt"
@@ -273,9 +293,7 @@ def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monk
     monkeypatch.chdir(repo)
     path_entries = ["", ".", str(repo), os.environ.get("PATH", "")]
     monkeypatch.setenv("PATH", os.pathsep.join(path_entries))
-    resolved = audit._resolve_git(repo)
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
+    _assert_real_git(repo, real)
     _prompt, available = audit.build_diagnostic_prompt(repo)
     assert available is True  # the real git ran
     assert audit._read_recent_git_subject(repo) == "fix: rotate the staging signing key"
@@ -283,8 +301,7 @@ def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monk
 
 
 def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None:
-    if audit._resolve_git(tmp_path / "elsewhere") is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
+    _real_git(tmp_path)
     repo = tmp_path / "sample-repo"
     _init_repo_with_commit(repo, "feat: add retry budget to the sync worker")
     sub = repo / "src" / "pkg"
@@ -297,26 +314,16 @@ def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None
 def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
     tmp_path: Path, monkeypatch
 ) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
+    real = _real_git(tmp_path)
     repo = tmp_path / "ancestor-repo"
     _init_repo_with_commit(repo, "feat: keep repository context scoped")
     subdirectory = repo / "src" / "pkg"
     subdirectory.mkdir(parents=True)
-    if os.name == "nt":
-        shutil.copyfile(sys.executable, repo / "git.exe")
-    else:
-        planted = repo / "git"
-        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        planted.chmod(0o755)
+    _plant_git(repo)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(repo), str(Path(real).parent)]))
-    resolved = audit._resolve_git(subdirectory)
-
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
+    _assert_real_git(subdirectory, real)
     _prompt, available = audit.build_diagnostic_prompt(subdirectory)
     assert available is True
     assert audit._read_recent_git_subject(subdirectory) == "feat: keep repository context scoped"
@@ -325,130 +332,95 @@ def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
 def test_resolve_git_skips_cwd_repository_path_when_target_differs(
     tmp_path: Path, monkeypatch
 ) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
+    real = _real_git(tmp_path)
     working_repo = tmp_path / "working-repo"
     _init_repo_with_commit(working_repo, "feat: keep caller repository context scoped")
     target_repo = tmp_path / "target-repo"
     _init_repo_with_commit(target_repo, "feat: resolve the selected repository safely")
     working_bin = working_repo / "bin"
     working_bin.mkdir()
-    if os.name == "nt":
-        shutil.copyfile(sys.executable, working_bin / "git.exe")
-    else:
-        planted = working_bin / "git"
-        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        planted.chmod(0o755)
+    _plant_git(working_bin)
     nested_cwd = working_repo / "src"
     nested_cwd.mkdir()
 
     monkeypatch.chdir(nested_cwd)
     monkeypatch.setenv("PATH", os.pathsep.join([str(working_bin), str(Path(real).parent)]))
 
-    resolved = audit._resolve_git(target_repo)
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
+    _assert_real_git(target_repo, real)
     assert audit._read_recent_git_subject(target_repo) == "feat: resolve the selected repository safely"
 
 
 def test_resolve_git_ignores_enclosing_repo_for_nested_worktree(
     tmp_path: Path, monkeypatch
 ) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
+    real = _real_git(tmp_path)
     repo = tmp_path / "outer-repo"
     _init_repo_with_commit(repo, "feat: keep linked worktree context scoped")
     nested = repo / "vendor" / "nested-worktree"
     nested.parent.mkdir(parents=True)
     _git(repo, "worktree", "add", "--detach", str(nested), "HEAD")
 
-    if os.name == "nt":
-        shutil.copyfile(sys.executable, repo / "git.exe")
-    else:
-        planted = repo / "git"
-        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        planted.chmod(0o755)
+    _plant_git(repo)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(repo), str(Path(real).parent)]))
 
-    resolved = audit._resolve_git(nested)
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
+    _assert_real_git(nested, real)
     assert audit._read_recent_git_subject(nested) == "feat: keep linked worktree context scoped"
 
 
-def test_resolve_git_skips_repo_path_symlink_to_external_directory(
+def test_resolve_git_skips_out_of_tree_linked_worktree_git_metadata(
     tmp_path: Path, monkeypatch
 ) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
+    real = _real_git(tmp_path)
+    main_repo = tmp_path / "main-repo"
+    _init_repo_with_commit(main_repo, "feat: keep linked worktree metadata out of PATH")
+    linked = tmp_path / "out-of-tree-linked-worktree"
+    _git(main_repo, "worktree", "add", "--detach", str(linked), "HEAD")
+    common_git_dir = main_repo / ".git"
+    _plant_git(common_git_dir)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(common_git_dir), str(Path(real).parent)]))
+
+    _assert_real_git(linked, real)
+    assert audit._read_recent_git_subject(linked) == "feat: keep linked worktree metadata out of PATH"
+
+
+@pytest.mark.parametrize("alias_kind", ["repo_directory", "external_executable"])
+def test_resolve_git_skips_repo_path_symlink_aliases(
+    tmp_path: Path, monkeypatch, alias_kind: str
+) -> None:
+    real = _real_git(tmp_path)
     repo = tmp_path / "symlink-repo"
     _init_repo_with_commit(repo, "feat: resolve path aliases safely")
     external_bin = tmp_path / "external-bin"
     external_bin.mkdir()
-    if os.name == "nt":
-        shutil.copyfile(sys.executable, external_bin / "git.exe")
+    if alias_kind == "repo_directory":
+        _plant_git(external_bin)
+        alias = repo / "bin"
+        path_entry = alias
+        target, directory = external_bin, True
     else:
-        fake_git = external_bin / "git"
-        fake_git.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        fake_git.chmod(0o755)
-    alias = repo / "bin"
+        target = _plant_git(repo, "owned-git")
+        alias = external_bin / target.name
+        path_entry = external_bin
+        directory = False
     try:
-        alias.symlink_to(external_bin, target_is_directory=True)
+        alias.symlink_to(target, target_is_directory=directory)
     except OSError as exc:
-        pytest.skip(f"directory symlinks are unavailable: {exc}")
+        pytest.skip(f"symlinks are unavailable: {exc}")
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(alias), str(Path(real).parent)]))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(path_entry), str(real.parent)]))
 
-    resolved = audit._resolve_git(repo)
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
-
-
-def test_resolve_git_skips_external_executable_symlink_into_repo(
-    tmp_path: Path, monkeypatch
-) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
-    repo = tmp_path / "symlink-target-repo"
-    _init_repo_with_commit(repo, "feat: keep executable symlink targets out of path")
-    external_bin = tmp_path / "external-bin"
-    external_bin.mkdir()
-    if os.name == "nt":
-        payload = repo / "owned-git.exe"
-        shutil.copyfile(sys.executable, payload)
-        name = "git.exe"
-    else:
-        payload = repo / "owned-git"
-        payload.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        payload.chmod(0o755)
-        name = "git"
-    alias = external_bin / name
-    try:
-        alias.symlink_to(payload)
-    except OSError as exc:
-        pytest.skip(f"file symlinks are unavailable: {exc}")
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(external_bin), str(Path(real).parent)]))
-
-    resolved = audit._resolve_git(repo)
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
+    _assert_real_git(repo, real)
 
 
 def test_resolve_git_keeps_enclosing_repo_for_symlinked_repo_target(
     tmp_path: Path, monkeypatch
 ) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
+    real = _real_git(tmp_path)
     outer = tmp_path / "outer-repo"
     _init_repo_with_commit(outer, "feat: protect the enclosing repo boundary")
     target_repo = tmp_path / "target-repo"
@@ -460,28 +432,18 @@ def test_resolve_git_keeps_enclosing_repo_for_symlinked_repo_target(
     except OSError as exc:
         pytest.skip(f"directory symlinks are unavailable: {exc}")
 
-    if os.name == "nt":
-        shutil.copyfile(sys.executable, outer / "git.exe")
-    else:
-        planted = outer / "git"
-        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        planted.chmod(0o755)
+    _plant_git(outer)
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(outer), str(Path(real).parent)]))
 
-    resolved = audit._resolve_git(alias)
-    assert resolved is not None
-    assert Path(resolved).resolve() == Path(real).resolve()
+    _assert_real_git(alias, real)
     assert audit._read_recent_git_subject(alias) == "feat: retain the selected repo subject"
 
 
 def test_resolve_git_fails_closed_when_worktree_markers_cannot_be_inspected(
     monkeypatch, tmp_path: Path
 ) -> None:
-    real = audit._resolve_git(tmp_path / "elsewhere")
-    if real is None:
-        pytest.skip("git is not installed on an absolute PATH entry")
     monkeypatch.setattr(audit, "_git_worktree_roots", lambda _target: None)
     assert audit._resolve_git(tmp_path) is None
 
