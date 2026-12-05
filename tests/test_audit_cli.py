@@ -76,6 +76,11 @@ def test_audit_cli_json_markdown_help_and_mutual_exclusion(capsys) -> None:
     assert help_exit.value.code == 0
     assert "usage:" in capsys.readouterr().out
 
+    with pytest.raises(SystemExit) as entry_help_exit:
+        entry.main(["audit", "--help"])
+    assert entry_help_exit.value.code == 0
+    assert "engraphis audit" in capsys.readouterr().out
+
     with pytest.raises(SystemExit) as conflict_exit:
         audit.main(["--json", "--markdown"])
     assert conflict_exit.value.code == 2
@@ -261,6 +266,17 @@ def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None
 def test_resolve_git_none_without_absolute_path_entries(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("PATH", os.pathsep.join(["", ".", "relative/bin"]))
     assert audit._resolve_git(tmp_path) is None
+
+
+def test_resolve_git_handles_quoted_windows_path_entry(monkeypatch, tmp_path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows quoted PATH regression")
+    bin_dir = tmp_path / "Program Files" / "Git" / "cmd"
+    bin_dir.mkdir(parents=True)
+    fake_git = bin_dir / "git.exe"
+    fake_git.write_bytes(b"")
+    monkeypatch.setenv("PATH", f'"{bin_dir}"')
+    assert audit._resolve_git(tmp_path / "repo") == str(fake_git)
 
 
 def test_sanitize_subject_strips_format_characters() -> None:

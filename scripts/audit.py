@@ -141,6 +141,8 @@ def _resolve_git(target: Path) -> Optional[str]:
     except OSError:
         cwd = None
     for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if is_windows and len(entry) >= 2 and entry[0] == '"' and entry[-1] == '"':
+            entry = entry[1:-1]
         if not entry or not os.path.isabs(entry):
             continue
         try:
