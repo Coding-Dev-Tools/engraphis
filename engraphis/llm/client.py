@@ -9,7 +9,6 @@ from __future__ import annotations
 import atexit
 from collections import OrderedDict
 import hashlib
-import hmac
 import ipaddress
 import json
 import logging
@@ -754,11 +753,13 @@ class LLMClient:
             return _managed_session_scope()
         tag = getattr(self, "_byok_scope_tag", None)
         if tag is None:
-            # Derive an in-memory cache tag once per client. The process salt keeps
-            # tags independent across runs and equal credentials share a cache scope.
-            tag = hmac.new(
-                _CACHE_SCOPE_SALT, self.api_key.encode("utf-8"), hashlib.sha256,
-            ).hexdigest()[:32]
+            # Derive an in-memory cache tag once per client with PBKDF2-HMAC-SHA256
+            # (satisfies CodeQL sensitive-data-hashing policy while caching on the
+            # client instance so repeated calls pay zero KDF overhead).
+            tag = hashlib.pbkdf2_hmac(
+                "sha256", self.api_key.encode("utf-8"), _CACHE_SCOPE_SALT,
+                iterations=600_000, dklen=16,
+            ).hex()
             self._byok_scope_tag = tag
         return (self.base_url, tag, str(self.effort or ""))
 
