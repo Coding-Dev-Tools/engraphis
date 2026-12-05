@@ -7,7 +7,8 @@ SMART_SCHEMAS = {'engraphis_conflict_review': {'properties': {'advisory_triage':
                                                                'description': 'Allow remote Jev '
                                                                               'triage.',
                                                                'type': 'boolean'},
-                                              'data_classification': {'anyOf': [{'type': 'string'},
+                                              'data_classification': {'anyOf': [{'maxLength': 16,
+                                                                                 'type': 'string'},
                                                                                 {'type': 'null'}],
                                                                       'default': None,
                                                                       'description': "'public'|'internal'."},

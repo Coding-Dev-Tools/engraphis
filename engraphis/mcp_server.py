@@ -4387,9 +4387,9 @@ def engraphis_conflict_review(
     repo: Annotated[Optional[str], Field(description="Repo scope.",
                                          max_length=200)] = None,
     limit: Annotated[int, Field(description="Max total items (1-100).", ge=1, le=100)] = 50,
-    advisory_triage: Annotated[bool, Field(description="Advisory Jev triage.")] = False,
-    allow_remote: Annotated[bool, Field(description="Allow remote Jev triage.")] = False,
-    data_classification: Annotated[Optional[str], Field(description="'public'|'internal'.")] = None,
+    advisory_triage: Annotated[StrictBool, Field(description="Advisory Jev triage.")] = False,
+    allow_remote: Annotated[StrictBool, Field(description="Allow remote Jev triage.")] = False,
+    data_classification: Annotated[Optional[str], Field(description="'public'|'internal'.", max_length=16)] = None,
 ) -> str:
     """List pending, quarantined, and conflicting memories (read-only).
     Discover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden. Returns workspace, counts, and items."""

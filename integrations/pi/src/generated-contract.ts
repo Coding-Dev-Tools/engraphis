@@ -15,6 +15,7 @@ export const SMART_SCHEMAS = {
       "data_classification": {
         "anyOf": [
           {
+            "maxLength": 16,
             "type": "string"
           },
           {

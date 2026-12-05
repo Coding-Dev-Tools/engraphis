@@ -645,3 +645,48 @@ def test_source_safety_projection_treats_missing_and_legacy_labels_as_secret():
     for col, meta in (("", None), (None, None), ("secret", None), ("restricted", None),
                       ("normal", {"sensitivity": "secret"}), ("normal", {"sensitivity": ""})):
         assert label(col, meta) == "secret", (col, meta)
+
+
+def test_mcp_conflict_review_and_grounded_forward_params_and_enforce_consent(monkeypatch, tmp_path):
+    """MCP wrappers forward new Jev/grounded parameters and reject invalid remote consent."""
+    import json
+    from engraphis import mcp_server as srv
+    from engraphis.service import MemoryService
+
+    def _decode(raw):
+        text = raw.content[0].text if hasattr(raw, "content") else raw
+        return json.loads(text)
+
+    svc = MemoryService.create(str(tmp_path / "mcp_consent.db"), embed_model="")
+    svc.remember("PostgreSQL 16 runs the billing ledger.", workspace="default")
+    monkeypatch.setattr(srv, "service", lambda: svc)
+    try:
+        # allow_remote=True without advisory_triage=True must fail closed
+        raw1 = srv.engraphis_conflict_review(
+            workspace="default", advisory_triage=False, allow_remote=True, data_classification="internal",
+        )
+        assert getattr(raw1, "isError", False) is True
+        err1 = _decode(raw1)
+        assert err1["error"]["code"] == "E_VALIDATION"
+
+        # allow_remote=True without valid classification must fail closed
+        raw2 = srv.engraphis_conflict_review(
+            workspace="default", advisory_triage=True, allow_remote=True, data_classification=None,
+        )
+        assert getattr(raw2, "isError", False) is True
+        err2 = _decode(raw2)
+        assert err2["error"]["code"] == "E_VALIDATION"
+
+        # Local read-only conflict_review succeeds with defaults
+        ok_rev = _decode(srv.engraphis_conflict_review(workspace="default"))
+        assert ok_rev["workspace"] == "default"
+
+        # Grounded recall wrapper accepts synthesis_mode / allow_remote / data_classification
+        ok_g = _decode(srv.engraphis_recall_grounded(
+            query="nonexistent topic", workspace="default",
+            synthesis_mode="strict_extract", allow_remote=False, data_classification=None,
+        ))
+        assert ok_g["abstained"] is True
+    finally:
+        svc.close()
+

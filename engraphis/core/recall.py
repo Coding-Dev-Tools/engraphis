@@ -1305,7 +1305,11 @@ class RecallEngine:
         worker = threading.Thread(
             target=invoke, name="engraphis-llm-expansion-planner", daemon=True,
         )
-        worker.start()
+        try:
+            worker.start()
+        except Exception:
+            self._planner_slot.release()
+            raise
         worker.join(max(0.0, deadline - time.monotonic()))
         if worker.is_alive():
             raise TimeoutError("planner deadline exceeded")

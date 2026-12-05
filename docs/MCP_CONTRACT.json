@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "a1dca35a2316744d3e6ec4dff48ae20a8a97d1ddf47b40ee1f9a5e2e968689a1",
+  "sha256": "fabbcc4aafb429a3cebcf10198eb9502f36340ab7be4c2935d53bd204f900313",
   "surfaces": {
     "classic": [
       {
@@ -3775,6 +3775,7 @@
             "data_classification": {
               "anyOf": [
                 {
+                  "maxLength": 16,
                   "type": "string"
                 },
                 {

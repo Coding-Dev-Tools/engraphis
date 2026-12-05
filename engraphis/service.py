@@ -4163,6 +4163,9 @@ class MemoryService:
             mod = importlib.import_module("engraphis.llm.budget")
             allowed, _reason = mod.managed_allowance_tracker().can_call(priority=priority)
             return allowed is True
+        except ModuleNotFoundError:
+            # Budget tracker module not installed/merged yet; do not break managed calls.
+            return True
         except Exception:
             return False
 
@@ -7855,8 +7858,11 @@ class MemoryService:
         """Return a scope-authorized review inbox without exposing untrusted bodies."""
         advisory_triage = _strict_bool(advisory_triage, field="advisory_triage")
         allow_remote = _strict_bool(allow_remote, field="allow_remote")
-        if advisory_triage and allow_remote and data_classification not in {"public", "internal"}:
-            raise ValidationError("remote Jev triage requires public or internal classification")
+        if allow_remote:
+            if not advisory_triage:
+                raise ValidationError("allow_remote requires advisory_triage=True")
+            if data_classification not in {"public", "internal"}:
+                raise ValidationError("remote Jev triage requires public or internal classification")
         wid, rid = self._require_scope(workspace, repo)
         try:
             limit = int(limit)

@@ -625,7 +625,7 @@ List pending, quarantined, or conflicting memories for a reviewer.
 
 - `workspace (str, "default")`, `repo (str, None)`, `limit (int, 50)`: `1..100`.
 - `advisory_triage (bool, false)`, `allow_remote (bool, false)`,
-  `data_classification (str, "internal")`: opt-in read-only Jev triage (`public` or `internal`).
+  `data_classification (str, None)`: opt-in read-only Jev triage (`public` or `internal`).
 
 Returns scoped review records without exposing pending/quarantined bodies to an agent.
 

@@ -271,6 +271,9 @@ def create_memory_engine(
                 mod = importlib.import_module("engraphis.llm.budget")
                 allowed, _reason = mod.managed_allowance_tracker().can_call(priority=priority)
                 return allowed is True
+            except ModuleNotFoundError:
+                # Budget tracker module not installed/merged yet; do not break managed calls.
+                return True
             except Exception:
                 return False
 
