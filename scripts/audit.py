@@ -173,6 +173,9 @@ def _resolve_git(target: Path) -> Optional[str]:
     worktree_roots = _git_worktree_roots(expanded_target)
     if worktree_roots is None:
         return None
+    cwd_worktree_roots = _git_worktree_roots(cwd)
+    if cwd_worktree_roots is None:
+        return None
 
     def is_repository_path(path: Path) -> bool:
         return (
@@ -180,6 +183,7 @@ def _resolve_git(target: Path) -> Optional[str]:
             or _is_within(path, lexical_target)
             or _is_within(path, resolved_target)
             or any(_is_within(path, root) for root in worktree_roots)
+            or any(_is_within(path, root) for root in cwd_worktree_roots)
         )
 
     for entry in os.environ.get("PATH", "").split(os.pathsep):
@@ -197,6 +201,12 @@ def _resolve_git(target: Path) -> Optional[str]:
         for name in names:
             candidate = folder / name
             if candidate.is_file() and (is_windows or os.access(candidate, os.X_OK)):
+                try:
+                    resolved_candidate = candidate.resolve()
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                if is_repository_path(candidate) or is_repository_path(resolved_candidate):
+                    continue
                 return str(candidate)
     return None
 
