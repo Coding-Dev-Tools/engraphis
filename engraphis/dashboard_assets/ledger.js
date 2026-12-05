@@ -7393,8 +7393,10 @@
       const searchChanged = scrub(search);
       const fragmentChanged = scrub(fragment);
       if (!searchChanged && !fragmentChanged) return;
-      const nextSearch = searchChanged ? (search.size ? '?' + search.toString() : '') : location.search;
-      const nextHash = fragmentChanged ? (fragment.size ? '#' + fragment.toString() : '') : location.hash;
+      const searchStr = search.toString();
+      const fragmentStr = fragment.toString();
+      const nextSearch = searchChanged ? (searchStr ? '?' + searchStr : '') : location.search;
+      const nextHash = fragmentChanged ? (fragmentStr ? '#' + fragmentStr : '') : location.hash;
       history.replaceState(null, '', location.pathname + nextSearch + nextHash);
     } catch (_) {}
   }

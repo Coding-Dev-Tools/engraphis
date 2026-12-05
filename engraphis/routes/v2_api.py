@@ -4551,13 +4551,13 @@ _CONNECT_TOKEN_SPENT_MARKER = "accepted the token"
 def _sanitize_cloud_connect_error(exc: Exception) -> tuple[int, str]:
     raw_status = getattr(exc, "status", 503)
     status_code = raw_status if isinstance(raw_status, int) and 400 <= raw_status <= 599 else 503
+    if _CONNECT_TOKEN_SPENT_MARKER in str(exc):
+        return (
+            status_code,
+            "This connect token has already been used; generate a new one in your "
+            "account portal.",
+        )
     if status_code == 409:
-        if _CONNECT_TOKEN_SPENT_MARKER in str(exc):
-            return (
-                409,
-                "This connect token has already been used; generate a new one in your "
-                "account portal.",
-            )
         return (
             409,
             "Local Engraphis state files have unsafe permissions or could not be written. "
@@ -4583,7 +4583,7 @@ def _cloud_connect_sync(
     from engraphis.private_state import UnsafeStateFile, private_file_stat
 
     global _authoritative_denial_at, _denied_state_digests, _cloud_connect_generation
-    global _entitlement_refresh_failures, _entitlement_retry_after
+    global _entitlement_refresh_failures, _entitlement_retry_after, _forced_refresh_at
     with _CLOUD_CONNECT_LOCK:
         # Bumped before and after the exchange: any refresh whose lifetime overlaps this
         # connect -- even one that started mid-exchange and read the old credential --
@@ -4603,6 +4603,7 @@ def _cloud_connect_sync(
             _denied_state_digests = {}
             _entitlement_refresh_failures = 0
             _entitlement_retry_after = 0.0
+            _forced_refresh_at = None
 
         cache_path = _entitlement_cache_path()
         if cache_path is not None:
