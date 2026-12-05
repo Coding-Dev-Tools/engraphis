@@ -68,7 +68,7 @@ export const SMART_SCHEMAS = {
     "properties": {
       "arguments": {
         "additionalProperties": true,
-        "description": "Args matching discovered input_schema.",
+        "description": "Args matching input_schema.",
         "type": "object"
       },
       "capability_id": {
@@ -95,7 +95,7 @@ export const SMART_SCHEMAS = {
     "properties": {
       "arguments": {
         "additionalProperties": true,
-        "description": "Args matching discovered input_schema.",
+        "description": "Args matching input_schema.",
         "type": "object"
       },
       "capability_id": {

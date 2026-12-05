@@ -38,7 +38,6 @@ SMART_SCHEMAS = {'engraphis_conflict_review': {'properties': {'limit': {'default
                                 'type': 'object'},
  'engraphis_execute_action': {'properties': {'arguments': {'additionalProperties': True,
                                                            'description': 'Args matching '
-                                                                          'discovered '
                                                                           'input_schema.',
                                                            'type': 'object'},
                                              'capability_id': {'description': 'From '
@@ -55,7 +54,7 @@ SMART_SCHEMAS = {'engraphis_conflict_review': {'properties': {'limit': {'default
                               'required': ['capability_id', 'schema_digest', 'arguments'],
                               'type': 'object'},
  'engraphis_execute_read': {'properties': {'arguments': {'additionalProperties': True,
-                                                         'description': 'Args matching discovered '
+                                                         'description': 'Args matching '
                                                                         'input_schema.',
                                                          'type': 'object'},
                                            'capability_id': {'description': 'From discover_actions '

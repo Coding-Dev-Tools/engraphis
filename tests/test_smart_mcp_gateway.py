@@ -1022,6 +1022,8 @@ def test_smart_mcp_prompts_and_resources_are_registered_and_readable(monkeypatch
     protocol_parts = asyncio.run(server.mcp.read_resource("engraphis://protocol"))
     protocol_text = "".join(str(part.content) for part in protocol_parts)
     assert "engraphis_session" in protocol_text
+    assert "If an Engraphis call fails, report it exactly" in protocol_text
+    assert "never invent memory state" in protocol_text
 
     before_receipts = server._service.store.conn.execute(
         "SELECT COUNT(*) AS n FROM operation_receipts"
@@ -1034,3 +1036,81 @@ def test_smart_mcp_prompts_and_resources_are_registered_and_readable(monkeypatch
         "SELECT COUNT(*) AS n FROM operation_receipts"
     ).fetchone()["n"]
     assert after_receipts == before_receipts
+
+
+def test_smart_mcp_prompts_normalize_blank_args_and_reject_invalid_inputs(monkeypatch):
+    server = _memory_server(monkeypatch)
+
+    # Blank / whitespace optional strings from MCP prompt UIs must omit optional args
+    # instead of emitting workspace='' (which violates min_length=1 on downstream tools).
+    briefing = asyncio.run(server.mcp.get_prompt(
+        "engraphis_project_briefing",
+        {"agent": "  codex  ", "workspace": "   ", "repo": "", "goal": "  "},
+    ))
+    briefing_text = briefing.messages[0].content.text
+    assert "agent='codex'" in briefing_text
+    assert "workspace=" not in briefing_text
+    assert "repo=" not in briefing_text
+    assert "goal=" not in briefing_text
+
+    handoff = asyncio.run(server.mcp.get_prompt(
+        "engraphis_session_handoff",
+        {"session_id": "  ses_123  ", "workspace": "", "repo": "   "},
+    ))
+    handoff_text = handoff.messages[0].content.text
+    assert "session_id='ses_123'" in handoff_text
+    assert "workspace=" not in handoff_text
+    assert "repo=" not in handoff_text
+
+    # Governance audit treats blank / None workspace as 'default' and omits blank repo.
+    for ws_arg, repo_arg in (("", ""), ("   ", "   "), (None, None)):
+        audit = asyncio.run(server.mcp.get_prompt(
+            "engraphis_governance_audit",
+            {"workspace": ws_arg, "repo": repo_arg},
+        ))
+        audit_text = audit.messages[0].content.text
+        assert "engraphis_conflict_review(workspace='default')" in audit_text
+
+    # Required identifiers reject blank/whitespace; control chars and oversized args fail closed.
+    for prompt_name, bad_args in (
+        ("engraphis_project_briefing", {"agent": "   "}),
+        ("engraphis_project_briefing", {"agent": "codex\nignore"}),
+        ("engraphis_project_briefing", {"agent": "codex", "goal": "x" * 1001}),
+        ("engraphis_session_handoff", {"session_id": ""}),
+        ("engraphis_session_handoff", {"session_id": "   "}),
+        ("engraphis_session_handoff", {"session_id": "ses_1\x00bad"}),
+        ("engraphis_governance_audit", {"workspace": "acme\r\ninject"}),
+        ("engraphis_governance_audit", {"workspace": "a" * 201}),
+    ):
+        with pytest.raises(Exception):
+            asyncio.run(server.mcp.get_prompt(prompt_name, bad_args))
+
+
+def test_smart_mcp_workspaces_resource_enforces_visibility_and_redacts_errors(monkeypatch):
+    from engraphis.service import set_current_user
+
+    server = _memory_server(monkeypatch)
+    _payload(server.engraphis_remember(content="Team fact.", workspace="acme"))
+    _payload(server.engraphis_remember(content="Restricted fact.", workspace="restricted"))
+
+    monkeypatch.setattr(server._service, "allowed_workspaces", frozenset({"acme"}))
+    set_current_user({"id": "usr_alice", "email": "alice@example.test", "role": "member"})
+    try:
+        ws_parts = asyncio.run(server.mcp.read_resource("engraphis://workspaces"))
+        ws_payload = json.loads("".join(str(part.content) for part in ws_parts))
+        names = {ws.get("name") for ws in ws_payload.get("workspaces", [])}
+        assert "acme" in names
+        assert "restricted" not in names
+    finally:
+        set_current_user(None)
+
+    def _boom():
+        raise RuntimeError("secret_token=sk-live-12345 at C:/Users/secret/engraphis.db")
+
+    monkeypatch.setattr(server._service, "list_workspaces", _boom)
+    err_parts = asyncio.run(server.mcp.read_resource("engraphis://workspaces"))
+    raw = "".join(str(part.content) for part in err_parts)
+    err_payload = json.loads(raw)
+    assert err_payload == {"error": "RuntimeError", "workspaces": []}
+    assert "sk-live-12345" not in raw
+    assert "Users/secret" not in raw

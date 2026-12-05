@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "80175bfb9ecd9e1720825e54a56a0c880be67734bd4d0208069fa4e39f47f01d",
+  "sha256": "28d771ab036842c47ceeaa51d8332ccab46d2510f38a677e11701428c1d37485",
   "surfaces": {
     "classic": [
       {
@@ -3818,12 +3818,12 @@
           "readOnlyHint": false,
           "title": "Execute a discovered stateful action"
         },
-        "description": "Run a write/admin/destructive capability from discover_actions.\nUse execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed: do not retry). Returns {canonical_action,result} or E_*.",
+        "description": "Run a write/admin/destructive capability from discover_actions.\nUse execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed; do not retry). Returns {canonical_action,result} or E_*.",
         "inputSchema": {
           "properties": {
             "arguments": {
               "additionalProperties": true,
-              "description": "Args matching discovered input_schema.",
+              "description": "Args matching input_schema.",
               "type": "object"
             },
             "capability_id": {
@@ -3856,12 +3856,12 @@
           "readOnlyHint": true,
           "title": "Execute a discovered read action"
         },
-        "description": "Run a read-only capability from discover_actions.\nPrefer recall_context/get_memory/conflict_review for routine reads; use execute_action for writes. Rejects bad args, non-reads, or stale tokens (invalid_or_stale_capability -> re-discover). Returns {canonical_action,result}.",
+        "description": "Run a read-only capability from discover_actions.\nPrefer recall_context/get_memory/conflict_review for routine reads; use execute_action for writes. Rejects bad args, non-reads, or stale tokens (re-discover). Returns {canonical_action,result}.",
         "inputSchema": {
           "properties": {
             "arguments": {
               "additionalProperties": true,
-              "description": "Args matching discovered input_schema.",
+              "description": "Args matching input_schema.",
               "type": "object"
             },
             "capability_id": {
@@ -3894,7 +3894,7 @@
           "readOnlyHint": true,
           "title": "Read one memory's governed record"
         },
-        "description": "Fetch one governed memory by ID (read-only, no reinforce).\nUse recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND if missing or E_VALIDATION memory_not_prompt_eligible if unapproved.",
+        "description": "Fetch one governed memory by ID (read-only, no reinforce).\nUse recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND or E_VALIDATION if missing/unapproved.",
         "inputSchema": {
           "properties": {
             "memory_id": {

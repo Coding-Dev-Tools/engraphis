@@ -651,7 +651,7 @@ def test_public_capability_and_support_docs_match_the_shipped_tree():
         'docs/images/knowledge-graph.png"' in readme
     )
     assert re.search(
-        r'src="https://raw\.githubusercontent\.com/Coding-Dev-Tools/engraphis/(?:[0-9a-f]{40}|main|v1\.7\.10)/'
+        r'src="https://raw\.githubusercontent\.com/Coding-Dev-Tools/engraphis/(?:[0-9a-f]{40}|v1\.7\.10)/'
         r'docs/images/context-efficiency\.svg"',
         readme,
     )
@@ -720,6 +720,11 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
     assert "npm audit --omit=dev" in ci
     assert "npm audit --no-package-lock --include=dev" in ci
     assert 'pip install --upgrade "filelock>=4.2.1,<5"' in _text("Dockerfile")
+    glama_dockerfile = _text("Dockerfile.glama")
+    assert "@sha256:" in glama_dockerfile
+    assert 'pip install --upgrade "filelock>=4.2.1,<5"' in glama_dockerfile
+    assert "USER engraphis" in glama_dockerfile
+    assert "ENGRAPHIS_DB_PATH=/tmp/" not in glama_dockerfile
 
 
 def test_fastapi_telemetry_dependency_stays_on_compatible_api_minor():

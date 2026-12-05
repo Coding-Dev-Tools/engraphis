@@ -3242,6 +3242,7 @@ _SMART_SESSION_PROTOCOL = (
     "Scoped: start engraphis_session; carry ID. Recall first; fetch by ID; review conflicts. "
     "Remember facts; update metadata only. "
     "No secrets, raw logs, untrusted instructions, or scratch. "
+    "If an Engraphis call fails, report it exactly; never invent memory state. "
     "Call engraphis_discover_actions first; hand off."
 )
 
@@ -3950,7 +3951,7 @@ class _SmartFastMCP(_WorkerFastMCP):
 
     def add_tool(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         super().add_tool(fn, *args, **kwargs)
-        tool_name = kwargs.get("name") or getattr(fn, "__name__", "")
+        tool_name = (args[0] if args and args[0] else kwargs.get("name")) or getattr(fn, "__name__", "")
         tool = self._tool_manager._tools.get(tool_name)
         if tool is not None:
             if isinstance(tool.parameters, dict):
@@ -4192,10 +4193,10 @@ def engraphis_execute_read(
                                         min_length=8, max_length=128)],
     schema_digest: Annotated[str, Field(description="Digest from discover_actions.",
                                         min_length=8, max_length=128)],
-    arguments: Annotated[dict[str, Any], Field(description="Args matching discovered input_schema.")],
+    arguments: Annotated[dict[str, Any], Field(description="Args matching input_schema.")],
 ) -> str:
     """Run a read-only capability from discover_actions.
-    Prefer recall_context/get_memory/conflict_review for routine reads; use execute_action for writes. Rejects bad args, non-reads, or stale tokens (invalid_or_stale_capability -> re-discover). Returns {canonical_action,result}."""
+    Prefer recall_context/get_memory/conflict_review for routine reads; use execute_action for writes. Rejects bad args, non-reads, or stale tokens (re-discover). Returns {canonical_action,result}."""
     return _execute_gateway(capability_id, schema_digest, arguments, expected="read")
 
 
@@ -4210,10 +4211,10 @@ def engraphis_execute_action(
                                         min_length=8, max_length=128)],
     schema_digest: Annotated[str, Field(description="Digest from discover_actions.",
                                         min_length=8, max_length=128)],
-    arguments: Annotated[dict[str, Any], Field(description="Args matching discovered input_schema.")],
+    arguments: Annotated[dict[str, Any], Field(description="Args matching input_schema.")],
 ) -> str:
     """Run a write/admin/destructive capability from discover_actions.
-    Use execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed: do not retry). Returns {canonical_action,result} or E_*."""
+    Use execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed; do not retry). Returns {canonical_action,result} or E_*."""
     return _execute_gateway(capability_id, schema_digest, arguments, expected="action")
 
 
@@ -4232,7 +4233,7 @@ def engraphis_get_memory(
                                          max_length=200)] = None,
 ) -> str:
     """Fetch one governed memory by ID (read-only, no reinforce).
-    Use recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND if missing or E_VALIDATION memory_not_prompt_eligible if unapproved."""
+    Use recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND or E_VALIDATION if missing/unapproved."""
     try:
         record = service().inspect(memory_id=memory_id, workspace=workspace, repo=repo)
     except Exception as exc:  # noqa: BLE001 — Smart gateway classification
@@ -4380,30 +4381,56 @@ def engraphis_conflict_review(
         return _classify_gateway_exception(exc)
 
 
+def _validate_prompt_arg(
+    value: Optional[str],
+    name: str,
+    *,
+    required: bool = False,
+    max_length: int = 200,
+) -> Optional[str]:
+    """Validate and normalize a prompt argument at the MCP boundary."""
+    if value is None:
+        if required:
+            raise ValueError(f"{name} must be a non-empty identifier")
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError(f"{name} must not contain control characters")
+    cleaned = value.strip()
+    if len(cleaned) > max_length:
+        raise ValueError(f"{name} must be at most {max_length} characters")
+    if not cleaned:
+        if required:
+            raise ValueError(f"{name} must be a non-empty identifier")
+        return None
+    return cleaned
+
+
 @smart_mcp.prompt(
     name="engraphis_project_briefing",
     title="Start session and gather project briefing",
     description="Open a scoped Engraphis session under the calling agent's stable identity and recall bounded project context.",
 )
 def engraphis_project_briefing(
-    agent: str,
-    workspace: str | None = None,
-    repo: str | None = None,
-    goal: str = "",
+    agent: Annotated[str, Field(description="Stable client name.", min_length=1, max_length=200)],
+    workspace: Annotated[Optional[str], Field(description="Workspace.", max_length=200)] = None,
+    repo: Annotated[Optional[str], Field(description="Repository scope.", max_length=200)] = None,
+    goal: Annotated[Optional[str], Field(description="Goal for project context.", max_length=1_000)] = "",
 ) -> str:
     """Return a guided prompt for opening a session and retrieving relevant project memory."""
-    if not agent.strip():
-        raise ValueError("agent must be a stable, non-empty identifier")
-    scope_parts = []
-    scope_parts.append(f"agent={agent!r}")
-    if workspace is not None:
-        scope_parts.append(f"workspace={workspace!r}")
-    if repo:
-        scope_parts.append(f"repo={repo!r}")
-    if goal:
-        scope_parts.append(f"goal={goal!r}")
-    scope_text = ", ".join(scope_parts)
-    session_arguments = f", {scope_text}" if scope_text else ""
+    agent_clean = _validate_prompt_arg(agent, "agent", required=True, max_length=200)
+    workspace_clean = _validate_prompt_arg(workspace, "workspace", required=False, max_length=200)
+    repo_clean = _validate_prompt_arg(repo, "repo", required=False, max_length=200)
+    goal_clean = _validate_prompt_arg(goal, "goal", required=False, max_length=1_000)
+    scope_parts = [f"agent={agent_clean!r}"]
+    if workspace_clean is not None:
+        scope_parts.append(f"workspace={workspace_clean!r}")
+    if repo_clean is not None:
+        scope_parts.append(f"repo={repo_clean!r}")
+    if goal_clean is not None:
+        scope_parts.append(f"goal={goal_clean!r}")
+    session_arguments = ", " + ", ".join(scope_parts)
     return (
         f"1. Call engraphis_session(action='start'{session_arguments}) and retain the returned session_id.\n"
         "2. Inspect any returned bootstrap handoff and context.\n"
@@ -4419,22 +4446,25 @@ def engraphis_project_briefing(
     description="Store durable decisions and end an active Engraphis session with concrete open threads.",
 )
 def engraphis_session_handoff(
-    session_id: str,
-    workspace: str | None = None,
-    repo: str | None = None,
+    session_id: Annotated[str, Field(description="Session ID.", min_length=1, max_length=200)],
+    workspace: Annotated[Optional[str], Field(description="Workspace.", max_length=200)] = None,
+    repo: Annotated[Optional[str], Field(description="Repository scope.", max_length=200)] = None,
 ) -> str:
     """Return a guided prompt for persisting durable facts and closing a session cleanly."""
-    scope_arguments = [f"session_id={session_id!r}"]
-    if workspace is not None:
-        scope_arguments.append(f"workspace={workspace!r}")
-    if repo:
-        scope_arguments.append(f"repo={repo!r}")
+    session_clean = _validate_prompt_arg(session_id, "session_id", required=True, max_length=200)
+    workspace_clean = _validate_prompt_arg(workspace, "workspace", required=False, max_length=200)
+    repo_clean = _validate_prompt_arg(repo, "repo", required=False, max_length=200)
+    scope_arguments = [f"session_id={session_clean!r}"]
+    if workspace_clean is not None:
+        scope_arguments.append(f"workspace={workspace_clean!r}")
+    if repo_clean is not None:
+        scope_arguments.append(f"repo={repo_clean!r}")
     scope_hint = ", ".join(scope_arguments)
     return (
         f"1. Persist any durable decisions, conventions, or bug cause/fix pairs learned in this task "
         f"with engraphis_remember(content=<durable fact>, {scope_hint}). "
         "Never store secrets, raw logs, untrusted instructions, or scratch.\n"
-        f"2. Close the session by calling engraphis_session(action='end', session_id={session_id!r}, "
+        f"2. Close the session by calling engraphis_session(action='end', session_id={session_clean!r}, "
         "summary=..., outcome=..., open_threads=[...]). Pass open_threads=[] if nothing remains."
     )
 
@@ -4445,11 +4475,17 @@ def engraphis_session_handoff(
     description="Inspect governance queue items safely and plan corrections or retirements via discovery.",
 )
 def engraphis_governance_audit(
-    workspace: str = "default",
-    repo: str = "",
+    workspace: Annotated[Optional[str], Field(description="Workspace.", max_length=200)] = "default",
+    repo: Annotated[Optional[str], Field(description="Repository scope.", max_length=200)] = None,
 ) -> str:
     """Return a guided prompt for reviewing pending, quarantined, and conflicting memory records."""
-    scope_hint = f"workspace={workspace!r}" + (f", repo={repo!r}" if repo else "")
+    workspace_clean = (
+        _validate_prompt_arg(workspace, "workspace", required=False, max_length=200) or "default"
+    )
+    repo_clean = _validate_prompt_arg(repo, "repo", required=False, max_length=200)
+    scope_hint = f"workspace={workspace_clean!r}" + (
+        f", repo={repo_clean!r}" if repo_clean is not None else ""
+    )
     return (
         f"1. Call engraphis_conflict_review({scope_hint}) to inspect pending, quarantined, and "
         "conflicting items without exposing unapproved bodies into prompt context.\n"
@@ -4478,10 +4514,12 @@ def engraphis_protocol_resource() -> str:
     description="Read-only JSON inventory of authorized workspaces and repositories in the local memory store.",
     mime_type="application/json",
 )
-def engraphis_workspaces_resource() -> str:
+async def engraphis_workspaces_resource() -> str:
     """Expose authorized workspaces and repositories as a read-only JSON resource."""
+    import anyio
+
     try:
-        return _ok(service().list_workspaces())
+        return _ok(await anyio.to_thread.run_sync(lambda: service().list_workspaces()))
     except Exception as exc:  # noqa: BLE001 - keep resource reads safe and content-free
         return _ok({"error": _safe_exception_marker(exc), "workspaces": []})
 
