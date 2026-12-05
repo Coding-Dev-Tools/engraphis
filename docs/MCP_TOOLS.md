@@ -1,6 +1,6 @@
 # MCP tool reference
 
-`engraphis-mcp` is the zero-configuration Smart MCP gateway. It initially exposes nine concise
+`engraphis-mcp` is the zero-configuration Smart MCP gateway. It exposes nine concise
 tools: `engraphis_session`, `engraphis_recall_context`, `engraphis_remember`,
 `engraphis_discover_actions`, `engraphis_execute_read`, `engraphis_execute_action`,
 `engraphis_get_memory`, `engraphis_update_memory`, and `engraphis_conflict_review`. Agents use
@@ -22,8 +22,23 @@ class, and execution revalidates availability, scope, authorization, and argumen
 | `engraphis_update_memory` | Edits memory metadata; content changes use the governed correction path. |
 | `engraphis_conflict_review` | Lists pending, quarantined, or conflicting memories for review. |
 
-The Smart gateway exposes these nine tools directly; advanced capabilities remain available through
-discovery and the validated executors.
+The Smart gateway also exposes three guided prompts and two read-only resources. Advanced
+capabilities remain available through discovery and the validated executors.
+
+### Smart prompts
+
+| Prompt | What it does |
+|---|---|
+| `engraphis_project_briefing` | Opens an agent-identified session and gathers bounded project context. |
+| `engraphis_session_handoff` | Captures durable learnings and closes the active session with open threads. |
+| `engraphis_governance_audit` | Reviews pending, quarantined, and conflicting memories safely. |
+
+### Smart resources
+
+| URI | What it provides |
+|---|---|
+| `engraphis://protocol` | Read-only operating rules for scoped sessions, recall, writes, and action discovery. |
+| `engraphis://workspaces` | Read-only JSON inventory of authorized workspaces and repositories. |
 
 Remember responses include `stored`, the resolved workspace/repo, `review_state`, and
 `prompt_eligible`. A stored external or quarantined memory can still be excluded from prompt
