@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-smart-mcp-20261204-v2.json`](docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v2.json) artifact. Its
+[`offline-fixtures-smart-mcp-20261204-v3.json`](docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v3.json) artifact. Its
 SHA-256 is
-`2c642f4c231d93065b771be22e839b30037c86f879709ecd033b02f15e06f918`, also recorded in the
+`349e9667c8a4afc5105fd56637e4e89e81ed7c3345d0540aa8649eae9afe726c`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`3781ecda7bd7ca59275f3d6ffdd0537c872a36ece2e46b84c8e3297f2b96bfd0`. The artifact defines
+`2a21d2e816ab53ec6ef1bb30bac7a0c8718d1f3893787776134aeb78a47f0d8f`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -125,7 +125,7 @@ producer manifest. The evidence does not qualify browser behavior, hosted servic
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v2.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v3.json
 ```
 
 The earlier release-review predecessors,
@@ -198,13 +198,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v2.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v3.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v2.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-smart-mcp-20261204-v3.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).

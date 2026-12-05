@@ -735,6 +735,9 @@ def test_fastapi_telemetry_dependency_stays_on_compatible_api_minor():
         )
         assert match is not None, f"missing {extra} optional dependency group"
         assert constraint in match.group(1), f"{extra} extra lost the compatibility pin"
+    assert constraint in _text("requirements.txt"), (
+        "the documented full-stack requirements install lost the compatibility pin"
+    )
 
 
 def test_privileged_publication_jobs_use_no_dependency_cache():

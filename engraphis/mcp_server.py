@@ -3241,7 +3241,7 @@ class ActionSpec:
 _SMART_SESSION_PROTOCOL = (
     "Scoped memory: start engraphis_session; carry ID. Recall before asking; fetch by ID; "
     "review conflicts. Remember facts; update metadata only. No secrets/scratch. "
-    "Discover actions before use; hand off."
+    "Call engraphis_discover_actions before use; hand off."
 )
 
 _CAPABILITY_SECRET = secrets.token_bytes(32)

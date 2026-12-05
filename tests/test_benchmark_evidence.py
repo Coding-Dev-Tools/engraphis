@@ -34,8 +34,8 @@ from eval.performance import run as run_performance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-smart-mcp-20261204-v2.json"
-PUBLIC_OFFLINE_SHA = "2c642f4c231d93065b771be22e839b30037c86f879709ecd033b02f15e06f918"
+PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-smart-mcp-20261204-v3.json"
+PUBLIC_OFFLINE_SHA = "349e9667c8a4afc5105fd56637e4e89e81ed7c3345d0540aa8649eae9afe726c"
 
 
 @pytest.fixture(scope="module")
@@ -225,9 +225,12 @@ def test_readme_makes_agent_benefits_and_visual_evidence_scannable():
         r'<img src="([^"]*context-efficiency\.svg)"', readme
     )
     assert image_source is not None
-    assert image_source.group(1).startswith(
-        "https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/main/"
-    )
+    image_url = image_source.group(1)
+    image_prefix = "https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/"
+    assert image_url.startswith(image_prefix)
+    assert image_url.endswith("/docs/images/context-efficiency.svg")
+    image_revision = image_url[len(image_prefix):].split("/", 1)[0]
+    assert re.fullmatch(r"[0-9a-f]{40}", image_revision)
 
     for evidence in (
         "## What it provides",
