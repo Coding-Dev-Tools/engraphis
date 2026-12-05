@@ -150,6 +150,11 @@ can remain available for exact support scoring from the configured embedder and 
 Classic `engraphis_recall` and `engraphis_recall_context` also accept `jev_assisted` (default
 `false`), `allow_remote` (default `false`), and `data_classification` (optional). Use the same
 explicit remote-consent requirements described for the Smart context tool above.
+`engraphis_recall_grounded` accepts `allow_remote` and `data_classification` too:
+`synthesis_mode="cited_prose"` calls the configured LLM only when that consent and a `public` or
+`internal` classification let Jev verify entailment, and no source whose sensitivity label is not
+an explicit `normal` or `sensitive` is ever sent to synthesis in either mode; otherwise the answer
+stays extractive and `advisory_support.synthesis_entailment.fallback_reason` says why.
 
 Trust boundary: normal local-agent memory creation is prompt-visible immediately after validation;
 it does not require owner approval. The default `agent` source covers `engraphis_remember`,
@@ -199,7 +204,7 @@ an omitted mode means it was not recorded, and is not inferred from current defa
 | Write | `engraphis_consolidate` | Runs a dry-run or live consolidation sweep. A live call can write resolved facts and receipts. |
 | Stateful read | `engraphis_recall_context` | Returns hard-budget context, compact sources, token usage, and optional diagnostics. Recommended for agent prompts. Compact-only: it never accepts `response_mode` and never returns full memory bodies. |
 | Stateful read | `engraphis_recall` | Runs hybrid vector, lexical, and graph recall. It attempts a receipt without strengthening weak matches. |
-| Stateful read | `engraphis_recall_grounded` | Returns a cited answer or abstains when the evidence is too weak. It attempts a receipt and reinforces cited memories. |
+| Stateful read | `engraphis_recall_grounded` | Returns a cited answer or abstains when the evidence is too weak (`synthesis_mode`: `strict_extract` or Jev-verified `cited_prose`, which needs `allow_remote`). It attempts a receipt and reinforces cited memories. |
 | Stateful read | `engraphis_answer` | Backward-compatible alias for `engraphis_recall_grounded`. |
 | Pure read | `engraphis_recall_proactive` | Returns high-signal, queryless context and a last-session handoff. It does not reinforce or record a receipt. |
 | Stateful read | `engraphis_proactive_context` | Builds task-aware cited context and attempts a receipt without reinforcement. |

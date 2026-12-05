@@ -6,6 +6,10 @@ import time
 from typing import Optional
 
 from engraphis.backends.jev_decision import JevDecisionBackend
+from engraphis.backends.jev_transport import (
+    SELECT_QUERY_ROUTE_PROMPT,
+    neutralize_route_markers,
+)
 from engraphis.core.interfaces import PlannedQuery, RetrievalPlan, SearchFilter
 from engraphis.core.query_planner import DeterministicQueryPlanner, MAX_PLANNED_QUERIES
 
@@ -89,17 +93,23 @@ class JevAssistedQueryPlanner:
                 return self._with_reason(baseline, "jev_deadline_exhausted")
 
         options = tuple(f"route_{index}" for index in range(1, len(alternatives) + 1))
+        # Cloud rejects a field that starts any line (LF, CR or CRLF) with a route or
+        # query delimiter, and duplicate routes; neutralize first and never send a
+        # request the server must refuse.
+        routes = [neutralize_route_markers(route.text) for route in alternatives]
+        if len({route.strip() for route in routes}) != len(routes):
+            return self._with_reason(baseline, "jev_invalid_input")
         state = "\n\n".join(
-            [f"ORIGINAL QUERY:\n{query}"]
-            + [f"{option}: {route.text}" for option, route in zip(options, alternatives)]
+            [f"ORIGINAL QUERY:\n{neutralize_route_markers(query)}"]
+            + [f"{option}: {route}" for option, route in zip(options, routes)]
         )
         decision = self.decision_backend.choose_option(
             state,
             question_id="route",
-            prompt="Which deterministic alternate route should receive the highest retrieval priority?",
+            prompt=SELECT_QUERY_ROUTE_PROMPT,
             options=options,
             allow_remote=allow_remote,
-            purpose="custom",
+            purpose="select_query_route",
             data_classification=data_classification,
             timeout_s=decision_timeout,
         )
