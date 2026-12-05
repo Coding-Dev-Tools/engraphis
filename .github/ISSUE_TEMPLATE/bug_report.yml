@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible bug in Engraphis or its MCP server
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For security vulnerabilities, please follow [SECURITY.md](https://github.com/Coding-Dev-Tools/engraphis/blob/main/SECURITY.md) instead of opening a public issue.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, MCP tool call payloads, or Python snippet to reproduce.
+      placeholder: |
+        1. Install engraphis[mcp]
+        2. Run engraphis-mcp
+        3. Invoke ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Engraphis version
+      description: Output of `python -c "import engraphis; print(engraphis.__version__)"` or PyPI version.
+      placeholder: "1.7.14"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, and MCP client (e.g., Claude Code, Cursor, Codex, Windsurf).
+      placeholder: "macOS 15, Python 3.12, Claude Code"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      description: Paste any error messages or redacted logs (never include API keys or secrets).
+      render: text
+    validations:
+      required: false
