@@ -1,57 +1,26 @@
 # Contributing to Engraphis
 
-Thank you for your interest in contributing to Engraphis. Engraphis is an Apache-2.0, local-first AI memory engine and MCP server.
+Engraphis is an Apache-2.0, local-first AI memory engine and MCP server.
 
-## Development setup
-
-The NumPy-only core targets Python 3.9+, while the MCP server and full local stack require Python 3.10+.
-
+## Setup
+The NumPy-only core targets Python 3.9+; the MCP server and full stack require Python 3.10+.
 ```bash
 git clone https://github.com/Coding-Dev-Tools/engraphis.git
 cd engraphis
-python -m venv .venv
-# Activate your virtual environment, then install offline test/lint/typecheck dependencies:
-pip install -e ".[test]"
+python -m venv .venv && pip install -e ".[test]"   # or ".[all,dev]" for full local stack
 ```
 
-For the full local stack (dashboard, MCP, embeddings, and dev tools):
+## Guidelines
+- Build on the **v2 architecture** (`engraphis/core/`, `engraphis/backends/`, `engraphis/service.py`, `engraphis/mcp_server.py`); keep `engraphis/core/` free of concrete backend imports and runnable with `numpy` alone.
+- Keep MCP contracts synchronized via `python scripts/export_mcp_contract.py`.
+- Use conventional commits, keep PRs focused on one theme, and never commit secrets, `.env` files, or SQLite DBs.
+- Report bugs/features via `.github/ISSUE_TEMPLATE/`; report security issues privately per [SECURITY.md](SECURITY.md) (`security@engraphis.dev`).
 
+## Verification gate
 ```bash
-pip install -e ".[all,dev]"
-```
-
-## Architecture guidelines
-
-- Build new features on the **v2 architecture** (`engraphis/core/`, `engraphis/backends/`, `engraphis/service.py`, `engraphis/mcp_server.py`). Only touch the legacy v1 server for compatibility fixes.
-- Keep `engraphis/core/` free of concrete backend imports; depend only on Protocols in `engraphis/core/interfaces.py` and keep the core runnable offline with `numpy` alone.
-- Keep MCP schemas and generated integration contracts synchronized with `python scripts/export_mcp_contract.py`.
-- Never commit secrets, credentials, `.env` files, or local SQLite database files.
-
-## Verification before opening a pull request
-
-Run the offline verification gate locally:
-
-```bash
-ruff check .
-python scripts/check_commercial_manifest.py
-python scripts/export_mcp_contract.py --check
-python -m pytest tests/ -q
+ruff check . && python scripts/check_commercial_manifest.py && python scripts/export_mcp_contract.py --check
+python -m pytest tests/ -q && pyright
 python -m eval.harness --dataset eval/datasets/sample.jsonl --k 5
-python -m eval.harness --dataset eval/datasets/codemem.jsonl --k 5
-pyright
 ```
 
-## Pull request guidelines
-
-- Keep pull requests focused on a single theme with a clear description and test coverage.
-- Use conventional commit messages (`feat:`, `fix:`, `docs:`, `ci:`, `refactor:`).
-- Update relevant documentation (`README.md`, `docs/MCP_TOOLS.md`, `CHANGELOG.md`) in the same pull request when behavior changes.
-
-## Reporting issues and security vulnerabilities
-
-- Use the GitHub issue forms under `.github/ISSUE_TEMPLATE/` for bug reports and feature requests.
-- For undisclosed security vulnerabilities, please follow [SECURITY.md](SECURITY.md) and email `security@engraphis.dev` instead of opening a public issue.
-
-## Licensing
-
-By submitting a contribution, you agree that your work will be licensed under the [Apache License 2.0](LICENSE) and abide by our [Code of Conduct](CODE_OF_CONDUCT.md).
+By contributing, you agree to the [Apache License 2.0](LICENSE) and [Code of Conduct](CODE_OF_CONDUCT.md).
