@@ -5,6 +5,27 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 ## [Unreleased]
 
+### Security
+
+- Close a Sync leak for memories classified secret only in metadata. Until now a write's
+  `metadata["sensitivity"]` label was ignored and the stored column stayed `normal`, so Cloud
+  Sync and shared-folder Sync exported metadata-only secrets to every peer. Writes now derive the
+  stored sensitivity from that label, and Sync export, the export marker, and every other
+  stored-row check (`correct`, `approve_for_prompt`, `promote`, `merge`, consolidation, the
+  title-update path, and peer-update guards) use one effective label.
+- One fail-closed sensitivity vocabulary in `engraphis.core.interfaces`: `normal`/`public` map to
+  `normal`, `sensitive`/`internal` to `sensitive`, `secret`/`confidential`/`restricted` to
+  `secret`, and any other non-empty label to `secret`. **Behavior change:** a writer that puts a
+  label in metadata now changes the stored sensitivity (for example `confidential` is stored as
+  `secret` and is no longer exported), and a stored row with a NULL or blank label is treated as
+  `secret`, matching the Store's existing export-marker rule.
+- Secret memories never reach an embedder that does not declare `is_remote = False` (the
+  deterministic hashing and sentence-transformers embedders do; undeclared adapters are treated as
+  remote). Under such an embedder secret writes, rebuilds, Sync apply, grounded and adaptive
+  support scoring, and `why` history anchors stay local; the memory is stored without a vector.
+  Secret writes still run conflict resolution from claim keys and lexical evidence, so a newer
+  secret fact with the same `subject_key` supersedes the older one instead of both staying live.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.

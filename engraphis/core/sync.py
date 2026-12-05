@@ -69,7 +69,10 @@ from engraphis.core.interfaces import (
     Scope,
     SearchFilter,
     SyncTransport,
+    embed_texts,
     embedding_space_fingerprint,
+    is_remote_embedder,
+    is_secret_memory,
     normalize_closure_observations,
     normalize_modified_hlc,
     parse_modified_hlc,
@@ -1042,8 +1045,10 @@ class SyncEngine:
         # public rows so forget/correct still converges, but do not let closed session history
         # become exportable. links_among() below receives only the retained ids, which also
         # prevents a link from disclosing a filtered endpoint.
+        # ``is_secret_memory`` also withholds legacy NULL-label rows and rows that carry
+        # their secret (or unknown) classification only in metadata.
         mems = [m for m in self.store.list_memories(flt, include_invalid=True)
-                if m.sensitivity != "secret"
+                if not is_secret_memory(m.sensitivity, m.metadata)
                 and m.scope not in (Scope.SESSION, Scope.USER)]
         if repo_id is not None:
             repo_rows = self.store.conn.execute(
@@ -1243,7 +1248,7 @@ class SyncEngine:
             # separately authenticated user/device authorization before their irreversible
             # rows and derivatives may be removed.
             if existing is not None and (
-                    existing.sensitivity == "secret"
+                    is_secret_memory(existing.sensitivity, existing.metadata)
                     or existing.scope == Scope.SESSION
                     or provenance_is_approved(existing.provenance)):
                 report["rejected"] += 1
@@ -1514,7 +1519,7 @@ class SyncEngine:
             # across the scope boundary (SECURITY.md §3 confinement).
             report["rejected"] += 1
             return
-        if existing is not None and existing.sensitivity == "secret":
+        if existing is not None and is_secret_memory(existing.sensitivity, existing.metadata):
             # ``secret`` is device-local by contract. A peer may know this id from an
             # older sync that happened before the memory was classified secret, but it
             # must never be able to overwrite, invalidate, or downgrade the local row
@@ -2104,7 +2109,9 @@ class SyncEngine:
             ):
                 raise SyncError("sync conflict identity collision")
             if (provenance_is_approved(already_preserved.provenance)
-                    or already_preserved.sensitivity == "secret"
+                    or is_secret_memory(
+                        already_preserved.sensitivity, already_preserved.metadata,
+                    )
                     or already_preserved.scope == Scope.SESSION):
                 return None
             observations = _merge_closure_observations(already_preserved, preserved)
@@ -2160,10 +2167,16 @@ class SyncEngine:
             or self.store.embedding_space_ready(self.embedding_space)
             or rebuild_target == self.embedding_space
         )
-        if embedder is not None and vector_writes_ready and not quarantined:
+        # A secret row is never sent to a remote embedder; it stays vector-free.
+        local_only = (
+            embedder is not None
+            and is_remote_embedder(embedder)
+            and is_secret_memory(rec.sensitivity, rec.metadata)
+        )
+        if embedder is not None and vector_writes_ready and not quarantined and not local_only:
             try:
                 text = f"{rec.title}\n{rec.content}" if rec.title else rec.content
-                rec.embedding = embedder.embed([text])[0]
+                rec.embedding = embed_texts(embedder, [text], input_type="passage")[0]
                 rec.metadata = {
                     **(rec.metadata or {}),
                     "embed_model": self.embedding_space,
@@ -2193,9 +2206,10 @@ class SyncEngine:
                     rec, audit=False, commit=False,
                     _preserve_legacy_modified_hlc=True,
                 )
-                if quarantined:
+                if quarantined or local_only:
                     # Ordinary metadata updates retain vectors; quarantine must remove
                     # old derivatives even when no replacement vector was computed.
+                    # A device-local secret likewise keeps no (possibly stale) vector.
                     self.store.conn.execute("DELETE FROM mem_vectors WHERE id=?", (rec.id,))
                     if self.index is not None and vector_index_requires_sync(self.index, self.store):
                         if vector_index_shares_store_transaction(self.index, self.store):
