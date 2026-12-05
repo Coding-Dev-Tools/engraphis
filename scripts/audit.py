@@ -139,18 +139,16 @@ def _git_pointer(path: Path, base: Path, prefix: str = "") -> Path:
     return (target if target.is_absolute() else base / target).resolve()
 
 
-def _linked_worktree_metadata_roots(marker: Path, worktree_root: Path) -> Optional[tuple[Path, ...]]:
-    """Resolve linked-worktree gitdir/commondir files without invoking Git."""
+def _git_metadata_roots(marker: Path, worktree_root: Path) -> Optional[tuple[Path, ...]]:
+    """Resolve .git files/directories and shared metadata paths without Git."""
     try:
-        gitdir = _git_pointer(marker, worktree_root, "gitdir: ")
+        gitdir = marker.resolve() if marker.is_dir() else _git_pointer(marker, worktree_root, "gitdir: ")
         if not gitdir.is_dir():
             return None
         commondir_file = gitdir / "commondir"
-        if commondir_file.is_symlink() and not commondir_file.is_file():
-            return None
         commondir = (
             _git_pointer(commondir_file, gitdir)
-            if commondir_file.is_file()
+            if commondir_file.is_file() or commondir_file.is_symlink()
             else gitdir
         )
         return (gitdir, commondir) if commondir.is_dir() else None
@@ -174,13 +172,12 @@ def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
                 for root in (candidate, candidate.resolve()):
                     if root not in roots:
                         roots.append(root)
-                if marker.is_file():
-                    metadata_roots = _linked_worktree_metadata_roots(marker, candidate.resolve())
-                    if metadata_roots is None:
-                        return None
-                    for root in metadata_roots:
-                        if root not in roots:
-                            roots.append(root)
+                metadata_roots = _git_metadata_roots(marker, candidate.resolve())
+                if metadata_roots is None:
+                    return None
+                for root in metadata_roots:
+                    if root not in roots:
+                        roots.append(root)
             elif marker.exists() or marker.is_symlink():
                 return None
         return tuple(roots)

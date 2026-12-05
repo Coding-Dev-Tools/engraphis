@@ -359,6 +359,16 @@ def test_resolve_git_protects_linked_worktree_metadata(
     assert audit._read_recent_git_subject(linked) == "feat: protect linked worktree metadata"
 
 
+def test_resolve_git_protects_commondir_from_git_directory(tmp_path: Path, monkeypatch) -> None:
+    real = _real_git(tmp_path)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".git" / "commondir").write_text(f"{tmp_path}\n", encoding="utf-8")
+    _plant_git(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tmp_path), str(real.parent)]))
+    _assert_real_git(repo, real)
+
+
 @pytest.mark.parametrize("alias_kind", ["repo_directory", "external_executable"])
 def test_resolve_git_skips_repo_path_symlink_aliases(
     tmp_path: Path, monkeypatch, alias_kind: str
@@ -435,7 +445,7 @@ def test_linked_worktree_metadata_fails_closed_for_dangling_commondir_symlink(
     is_file, is_symlink = Path.is_file, Path.is_symlink
     monkeypatch.setattr(Path, "is_file", lambda path: False if path == commondir else is_file(path))
     monkeypatch.setattr(Path, "is_symlink", lambda path: path == commondir or is_symlink(path))
-    assert audit._linked_worktree_metadata_roots(marker, worktree) is None
+    assert audit._git_metadata_roots(marker, worktree) is None
 
 
 @pytest.mark.parametrize(
