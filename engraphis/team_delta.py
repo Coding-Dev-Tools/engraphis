@@ -28,6 +28,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -351,16 +352,63 @@ def _existing_team_memories(
     return by_team_id
 
 
+def _reject_team_secrets(fields: list[tuple[str, str]]) -> None:
+    """Reject secrets across raw, invisible-format-stripped, and NFKC-normalized forms."""
+    expanded: list[tuple[str, str]] = []
+    for name, value in fields:
+        expanded.append((name, value))
+        stripped = "".join(ch for ch in value if unicodedata.category(ch) != "Cf")
+        if stripped != value:
+            expanded.append((name, stripped))
+        nfkc = unicodedata.normalize("NFKC", stripped)
+        if nfkc != stripped and nfkc != value:
+            expanded.append((name, nfkc))
+    reject_secrets(expanded)
+
+
 def _raise_cached_sensitivity(service: Any, local_id: str) -> bool:
     """Upgrade one cached Team row from ``normal`` to ``sensitive`` (never downgrade)."""
-    with service.store.write_transaction():
-        changed = service.store.conn.execute(
-            "UPDATE memories SET sensitivity='sensitive' "
-            "WHERE id=? AND COALESCE(sensitivity, 'normal')='normal'",
-            (local_id,),
-        ).rowcount
-        if changed:
-            service.store.advance_memory_modified_hlc(local_id, commit=False)
+    from contextlib import nullcontext
+    from engraphis.core.vector_repair import (
+        index_repair_identity,
+        vector_index_shares_store_transaction,
+    )
+
+    index = getattr(service.engine, "index", None)
+    write_guard = getattr(service.engine, "_write_guard", None)
+    guard_ctx: Any = write_guard() if callable(write_guard) else nullcontext()
+    shared_tx = index is not None and vector_index_shares_store_transaction(index, service.store)
+    repair_target = index_repair_identity(index, service.store) if index is not None else None
+    changed = 0
+    with guard_ctx:
+        with service.store.write_transaction():
+            changed = service.store.conn.execute(
+                "UPDATE memories SET sensitivity='sensitive' "
+                "WHERE id=? AND COALESCE(sensitivity, 'normal')='normal'",
+                (local_id,),
+            ).rowcount
+            if changed:
+                service.store.advance_memory_modified_hlc(local_id, commit=False)
+                if index is not None and shared_tx:
+                    delete_fn = getattr(index, "delete", None)
+                    if callable(delete_fn):
+                        delete_fn([local_id], commit=False)
+                elif index is not None and repair_target is not None:
+                    service.store.enqueue_vector_repair(
+                        [local_id], target=repair_target, commit=False,
+                    )
+        if changed and index is not None and not shared_tx:
+            delete_fn = getattr(index, "delete", None)
+            remove_fn = getattr(index, "remove", None)
+            try:
+                if callable(delete_fn):
+                    delete_fn([local_id])
+                elif callable(remove_fn):
+                    remove_fn(local_id)
+                if repair_target is not None:
+                    service.store.acknowledge_vector_repair([local_id], target=repair_target)
+            except Exception:
+                pass
     return bool(changed)
 
 
@@ -619,7 +667,7 @@ def pull_team_delta(
             if item_repo:
                 check_fields.append(("repo", item_repo))
             try:
-                reject_secrets(check_fields)
+                _reject_team_secrets(check_fields)
             except SecretDetectedError:
                 blocked_items += 1
                 continue
@@ -637,9 +685,11 @@ def pull_team_delta(
                     for entry in same_content:
                         if entry.get("sensitivity") != "normal":
                             continue
-                        if not dry_run and _raise_cached_sensitivity(service, entry["local_id"]):
+                        if dry_run:
+                            raised = True
+                        elif _raise_cached_sensitivity(service, entry["local_id"]):
                             entry["sensitivity"] = "sensitive"
-                        raised = True
+                            raised = True
                 if raised:
                     updated += 1
                 else:
@@ -1015,7 +1065,7 @@ def push_team_proposals(
         if item_repo:
             fields.append(("repo", item_repo))
         try:
-            reject_secrets(fields)
+            _reject_team_secrets(fields)
         except SecretDetectedError:
             blocked_count += 1
             continue
@@ -1108,11 +1158,31 @@ def push_team_proposals(
         results = resp.get("results") if isinstance(resp, dict) else None
         if not isinstance(results, list) or len(results) != len(batch):
             raise TeamDeltaError("team propose response did not return one result per memory")
-        for cand in batch:
-            tracked[cand.local_id] = cand.digest
-            rejected.pop(cand.local_id, None)
-        counts["proposed"] += len(batch)
-        counts["accepted_batches"] += 1
+        accepted_in_batch = 0
+        for cand, item_res in zip(batch, results):
+            item_status = (
+                str(item_res.get("status") or "").strip().lower()
+                if isinstance(item_res, dict)
+                else ""
+            )
+            item_rejected = (
+                isinstance(item_res, dict)
+                and (
+                    item_res.get("accepted") is False
+                    or item_res.get("ok") is False
+                    or item_status in ("rejected", "failed", "error", "blocked")
+                )
+            )
+            if item_rejected:
+                rejected[cand.local_id] = cand.digest
+                counts["rejected"] += 1
+            else:
+                tracked[cand.local_id] = cand.digest
+                rejected.pop(cand.local_id, None)
+                counts["proposed"] += 1
+                accepted_in_batch += 1
+        if accepted_in_batch:
+            counts["accepted_batches"] += 1
         save_state()
 
     if dry_run:
