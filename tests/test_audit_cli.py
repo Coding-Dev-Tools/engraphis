@@ -350,41 +350,24 @@ def test_resolve_git_skips_cwd_repository_path_when_target_differs(
     assert audit._read_recent_git_subject(target_repo) == "feat: resolve the selected repository safely"
 
 
-def test_resolve_git_ignores_enclosing_repo_for_nested_worktree(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("external", [False, True], ids=["nested", "out-of-tree"])
+def test_resolve_git_protects_linked_worktree_metadata(
+    tmp_path: Path, monkeypatch, external: bool
 ) -> None:
     real = _real_git(tmp_path)
-    repo = tmp_path / "outer-repo"
-    _init_repo_with_commit(repo, "feat: keep linked worktree context scoped")
-    nested = repo / "vendor" / "nested-worktree"
-    nested.parent.mkdir(parents=True)
-    _git(repo, "worktree", "add", "--detach", str(nested), "HEAD")
-
-    _plant_git(repo)
-
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(repo), str(Path(real).parent)]))
-
-    _assert_real_git(nested, real)
-    assert audit._read_recent_git_subject(nested) == "feat: keep linked worktree context scoped"
-
-
-def test_resolve_git_skips_out_of_tree_linked_worktree_git_metadata(
-    tmp_path: Path, monkeypatch
-) -> None:
-    real = _real_git(tmp_path)
-    main_repo = tmp_path / "main-repo"
-    _init_repo_with_commit(main_repo, "feat: keep linked worktree metadata out of PATH")
-    linked = tmp_path / "out-of-tree-linked-worktree"
-    _git(main_repo, "worktree", "add", "--detach", str(linked), "HEAD")
-    common_git_dir = main_repo / ".git"
-    _plant_git(common_git_dir)
+    repo = tmp_path / "main-repo"
+    _init_repo_with_commit(repo, "feat: protect linked worktree metadata")
+    linked = tmp_path / "out-of-tree-worktree" if external else repo / "vendor" / "nested"
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "--detach", str(linked), "HEAD")
+    protected_path = repo / ".git" if external else repo
+    _plant_git(protected_path)
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(common_git_dir), str(Path(real).parent)]))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(protected_path), str(real.parent)]))
 
     _assert_real_git(linked, real)
-    assert audit._read_recent_git_subject(linked) == "feat: keep linked worktree metadata out of PATH"
+    assert audit._read_recent_git_subject(linked) == "feat: protect linked worktree metadata"
 
 
 @pytest.mark.parametrize("alias_kind", ["repo_directory", "external_executable"])
