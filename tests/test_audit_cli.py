@@ -168,7 +168,8 @@ def test_audit_prompt_json_quotes_embedded_quotes_and_redacts_secrets(tmp_path: 
     assert fake_tok not in subject
     assert fake_tok not in prompt
     assert "<redacted>" in subject
-    assert json.dumps(subject) in prompt
+    assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
+    assert json.dumps(subject) not in prompt
 
 
 def test_run_audit_succeeds_under_frozen_coarse_clock(monkeypatch) -> None:
@@ -261,6 +262,46 @@ def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None
     sub.mkdir(parents=True)
     _prompt, subject = audit.build_diagnostic_prompt(sub)
     assert subject == "feat: add retry budget to the sync worker"
+
+
+def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
+    tmp_path: Path, monkeypatch
+) -> None:
+    real = audit._resolve_git(tmp_path / "elsewhere")
+    if real is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    repo = tmp_path / "ancestor-repo"
+    _init_repo_with_commit(repo, "feat: keep repository context scoped")
+    subdirectory = repo / "src" / "pkg"
+    subdirectory.mkdir(parents=True)
+    if os.name == "nt":
+        shutil.copyfile(sys.executable, repo / "git.exe")
+    else:
+        planted = repo / "git"
+        planted.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        planted.chmod(0o755)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(repo), str(Path(real).parent)]))
+    resolved = audit._resolve_git(subdirectory)
+
+    assert resolved is not None
+    assert Path(resolved).resolve() == Path(real).resolve()
+    _prompt, subject = audit.build_diagnostic_prompt(subdirectory)
+    assert subject == "feat: keep repository context scoped"
+
+
+def test_git_subject_output_is_bounded_before_python_buffers_it(
+    tmp_path: Path, capsys
+) -> None:
+    repo = tmp_path / "large-subjects"
+    _init_repo_with_commit(repo, "feat: " + ("\u0301" * 10_000))
+
+    prompt, subject = audit.build_diagnostic_prompt(repo)
+
+    assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
+    assert subject is None
+    assert "safe output limit" in capsys.readouterr().err
 
 
 def test_resolve_git_none_without_absolute_path_entries(monkeypatch, tmp_path: Path) -> None:

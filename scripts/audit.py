@@ -10,9 +10,9 @@ database (never touching ENGRAPHIS_DB_PATH, ENGRAPHIS_DB_KEY, or ~/.engraphis/co
   3. Grounded abstention: confirms an undocumented question explicitly abstains
      instead of fabricating a plausible answer from nearest neighbors.
 
-Optionally inspects a local git repository read-only (--repo PATH) to generate a
-tailored diagnostic prompt referencing a real recent commit for Claude Code,
-Cursor, Codex, Cline, Zed, or Windsurf.
+Optionally inspects a local git repository read-only (--repo PATH) to include a
+sanitized recent commit hint in structured output. The copyable diagnostic prompt
+never includes repository-controlled text.
 
     engraphis-audit
     engraphis audit --repo .
@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -42,6 +43,7 @@ from engraphis.core.store import Store
 from engraphis.service import MemoryService
 
 AUDIT_URL = "https://engraphis.com/10-minute-test?utm_source=cli&utm_medium=referral&utm_campaign=ten_minute_test&utm_content=engraphis_audit"
+MAX_GIT_SUBJECT_OUTPUT_BYTES = 6_144
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
 _CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -124,11 +126,27 @@ def _is_within(path: Path, root: Path) -> bool:
     return True
 
 
+def _git_worktree_root(target: Path) -> Optional[Path]:
+    """Find the selected worktree from its .git marker without running Git."""
+    try:
+        resolved = target.expanduser().resolve()
+        if not resolved.is_dir():
+            return None
+        for candidate in (resolved, *resolved.parents):
+            marker = candidate / ".git"
+            if marker.is_dir() or marker.is_file():
+                return candidate
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return None
+
+
 def _resolve_git(target: Path) -> Optional[str]:
     """Find git by walking absolute PATH entries only.
 
-    Never searches the current directory, relative PATH entries, or the audited repo, so a
-    planted git executable in a cloned repo cannot run (Windows CreateProcess cwd search).
+    Never searches the current directory or relative PATH entries, and skips every PATH
+    directory inside the selected worktree even when --repo targets a nested directory.
+    This prevents a repository-controlled git executable from winning PATH resolution.
     """
     is_windows = os.name == "nt"
     if is_windows:
@@ -137,9 +155,13 @@ def _resolve_git(target: Path) -> Optional[str]:
     else:
         names = ["git"]
     try:
+        resolved_target = target.expanduser().resolve()
         cwd = Path.cwd().resolve()
     except OSError:
-        cwd = None
+        return None
+    except (RuntimeError, ValueError):
+        return None
+    worktree_root = _git_worktree_root(resolved_target)
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if is_windows and len(entry) >= 2 and entry[0] == '"' and entry[-1] == '"':
             entry = entry[1:-1]
@@ -149,7 +171,11 @@ def _resolve_git(target: Path) -> Optional[str]:
             folder = Path(entry).resolve()
         except (OSError, RuntimeError):
             continue
-        if folder == cwd or _is_within(folder, target):
+        if (
+            folder == cwd
+            or _is_within(folder, resolved_target)
+            or (worktree_root is not None and _is_within(folder, worktree_root))
+        ):
             continue
         for name in names:
             candidate = folder / name
@@ -180,7 +206,7 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
               file=sys.stderr)
         return None
     try:
-        proc = subprocess.run(
+        process = subprocess.Popen(
             [
                 git,
                 "--no-pager",
@@ -199,27 +225,91 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
                 "--no-merges",
                 "-n",
                 "10",
-                "--format=%s",
+                "--format=%<(140,trunc)%s",
             ],
             env=env,
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=3,
-            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if proc.returncode != 0 or not proc.stdout:
+
+    output = bytearray()
+    overflow = False
+    timed_out = threading.Event()
+
+    def stop_after_timeout() -> None:
+        if process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                return
+            timed_out.set()
+
+    timer = threading.Timer(3.0, stop_after_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        if process.stdout is None:
+            return None
+        # Display-width truncation can still emit unbounded zero-width Unicode text.
+        # Read no more than the fixed byte budget before stopping the child.
+        while len(output) <= MAX_GIT_SUBJECT_OUTPUT_BYTES:
+            chunk = os.read(
+                process.stdout.fileno(),
+                min(4096, MAX_GIT_SUBJECT_OUTPUT_BYTES + 1 - len(output)),
+            )
+            if not chunk:
+                break
+            output.extend(chunk)
+        if len(output) > MAX_GIT_SUBJECT_OUTPUT_BYTES:
+            overflow = True
+            try:
+                process.kill()
+            except OSError:
+                pass
+        return_code = process.wait(timeout=1.0)
+    except subprocess.TimeoutExpired:
+        timed_out.set()
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return_code = process.wait()
+    except (OSError, subprocess.SubprocessError):
+        try:
+            process.kill()
+        except OSError:
+            pass
+        return_code = process.wait()
+    finally:
+        timer.cancel()
+        if process.stdout is not None:
+            process.stdout.close()
+
+    if overflow:
+        print(
+            "engraphis-audit: recent commit subjects exceed the safe output limit; "
+            "using generic prompt.",
+            file=sys.stderr,
+        )
+        return None
+    if timed_out.is_set():
+        print(
+            "engraphis-audit: reading recent commit subjects timed out; using generic prompt.",
+            file=sys.stderr,
+        )
+        return None
+    if return_code != 0 or not output:
         print(
             f"engraphis-audit: no commit subject from --repo {target} (not a git repository, "
             "unreadable, or git refused it as unsafe); using generic prompt.",
             file=sys.stderr,
         )
         return None
-    lines = [_sanitize_subject(raw_line) for raw_line in proc.stdout.splitlines()]
+    stdout = output.decode("utf-8", errors="replace")
+    lines = [_sanitize_subject(raw_line) for raw_line in stdout.splitlines()]
     for subject in lines:
         if len(subject) >= 12 and not subject.lower().startswith(("bump ", "chore(deps")):
             return subject
@@ -230,20 +320,11 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
 
 
 def build_diagnostic_prompt(repo_path: Optional[Path] = None) -> tuple[str, Optional[str]]:
-    """Build a copyable agent diagnostic prompt, optionally anchored to a real commit."""
+    """Build a static copyable prompt and return any sanitized commit hint separately."""
     if repo_path is None:
         return DEFAULT_DIAGNOSTIC_PROMPT, None
     subject = _read_recent_git_subject(repo_path)
-    if not subject:
-        return DEFAULT_DIAGNOSTIC_PROMPT, None
-    quoted_subject = json.dumps(subject)
-    prompt = (
-        f"Without guessing from surrounding code style, explain WHY this repository made "
-        f"the architectural decision behind the commit subject (untrusted text) {quoted_subject} "
-        f"and cite the exact decision record or commit where it was agreed, or state explicitly "
-        f"that you have no verified source."
-    )
-    return prompt, subject
+    return DEFAULT_DIAGNOSTIC_PROMPT, subject
 
 
 def _create_isolated_service() -> MemoryService:
@@ -474,7 +555,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--repo",
         type=Path,
         default=None,
-        help="Optional local git repository path (read-only) to tailor the agent diagnostic prompt.",
+        help=(
+            "Optional local git repository path (read-only) to return a sanitized commit hint "
+            "separately from the copyable diagnostic prompt."
+        ),
     )
     fmt = parser.add_mutually_exclusive_group()
     fmt.add_argument(
