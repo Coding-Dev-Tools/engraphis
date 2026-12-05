@@ -12,6 +12,7 @@ import hmac
 import http.client
 import json
 import os
+import secrets
 import stat
 import tempfile
 import threading
@@ -585,11 +586,16 @@ def _saved_scope_identity(saved: dict) -> dict[str, str]:
     }
 
 
+_DIRECT_SCOPE_SALT = secrets.token_bytes(16)
+
+
 def _direct_scope_identity(access: str, organization_id: str) -> dict[str, str]:
     return {
         "organization_id": organization_id,
         "token_subject": "direct",
-        "credential_fingerprint": hashlib.sha256(access.encode("utf-8")).hexdigest(),
+        "credential_fingerprint": hmac.new(
+            _DIRECT_SCOPE_SALT, access.encode("utf-8"), hashlib.sha256,
+        ).hexdigest(),
     }
 
 

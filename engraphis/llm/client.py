@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 from collections import OrderedDict
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -574,7 +575,9 @@ def _fetch_managed_usage(*, timeout: Optional[float] = None, http: Any = None) -
     if http is not None:
         response = http.get(f"{base_url}/usage", headers=headers, timeout=budget)
     else:
-        with httpx.Client(timeout=budget, follow_redirects=False) as temporary:
+        if httpx is None:
+            return None
+        with httpx.Client(timeout=budget, follow_redirects=False, trust_env=False) as temporary:
             response = temporary.get(f"{base_url}/usage", headers=headers)
     if response.status_code != 200:
         return None
@@ -709,9 +712,12 @@ class LLMClient:
         )
         self.base_url = validate_llm_base_url(configured_base_url)
         self.extra_headers = {} if self.provider == "managed" else (extra_headers or settings.llm_extra_headers)
+        if httpx is None:
+            raise RuntimeError("Install engraphis[server] or httpx to use remote LLM providers.")
         self._http = httpx.Client(
             timeout=120,
             follow_redirects=False,  # never leak API keys to redirect targets
+            trust_env=(self.provider != "managed"),
             limits=httpx.Limits(max_connections=20, max_keepalive_connections=5),
         )
 
@@ -750,10 +756,9 @@ class LLMClient:
         if tag is None:
             # Derive an in-memory cache tag once per client. The process salt keeps
             # tags independent across runs and equal credentials share a cache scope.
-            tag = hashlib.pbkdf2_hmac(
-                "sha256", self.api_key.encode("utf-8"), _CACHE_SCOPE_SALT,
-                iterations=600_000, dklen=16,
-            ).hex()
+            tag = hmac.new(
+                _CACHE_SCOPE_SALT, self.api_key.encode("utf-8"), hashlib.sha256,
+            ).hexdigest()[:32]
             self._byok_scope_tag = tag
         return (self.base_url, tag, str(self.effort or ""))
 
@@ -782,7 +787,7 @@ class LLMClient:
     def _cache_store(self, op_kind: str, model_profile: str, payload: Any, scope: tuple[str, ...], key: tuple[str, str, str, str], value: Any) -> None:
         if self.provider == "managed":
             post_scope = self._cache_scope()
-            llm_result_cache().update_scope(post_scope)
+            llm_result_cache().sync_scope(post_scope)
             if post_scope != scope:
                 # The operator switched Cloud accounts while this request was in flight.
                 # Re-keying the response under post_scope would file one account's output
