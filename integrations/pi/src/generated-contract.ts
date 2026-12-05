@@ -4,7 +4,7 @@ export const SMART_SCHEMAS = {
     "properties": {
       "limit": {
         "default": 50,
-        "description": "Max items per bucket (1-100).",
+        "description": "Max total items (1-100).",
         "maximum": 100,
         "minimum": 1,
         "type": "integer"
