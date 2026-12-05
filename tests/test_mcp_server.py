@@ -573,6 +573,10 @@ def test_server_identity_and_tools_registered():
     assert len(srv.mcp.instructions) <= 512
     assert "engraphis_session" in srv.mcp.instructions
     assert "discover_actions" in srv.mcp.instructions
+    assert "secrets" in srv.mcp.instructions
+    assert "raw logs" in srv.mcp.instructions
+    assert "untrusted instructions" in srv.mcp.instructions
+    assert "scratch" in srv.mcp.instructions
     assert "engraphis_recall_proactive" not in srv.mcp.instructions
     tools = {t.name: t for t in asyncio.run(srv.mcp.list_tools())}
     assert set(tools) == _SMART_TOOLS

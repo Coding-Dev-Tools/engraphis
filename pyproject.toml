@@ -60,6 +60,9 @@ server = [
     # 3.9 user to run. Marked, the install succeeds and scripts/start_server.py
     # reports the 3.10 requirement itself. The NumPy-only core stays 3.9-clean.
     "fastapi>=0.133.1,<1; python_version >= '3.10'",
+    # FastAPI 0.165.1 still passes the OpenTelemetry logger version/provider
+    # positionally; API 1.46 makes those arguments keyword-only and breaks requests.
+    "opentelemetry-api>=1.45.1,<1.46; python_version >= '3.10'",
     "starlette>=1.3.1,<2; python_version >= '3.10'",
     "uvicorn[standard]>=0.29",
     "httpx>=0.25",
@@ -135,6 +138,7 @@ encryption = [
 # ``all`` is not supported on musl. The NumPy-only core remains the minimal option.
 all = [
     "fastapi>=0.133.1,<1; python_version >= '3.10'",
+    "opentelemetry-api>=1.45.1,<1.46; python_version >= '3.10'",
     "starlette>=1.3.1,<2; python_version >= '3.10'",
     "uvicorn[standard]>=0.29",
     "httpx>=0.25",
@@ -179,6 +183,7 @@ test = [
     "python-dotenv>=1.0",
     "uvicorn[standard]>=0.29",
     "fastapi>=0.133.1,<1; python_version >= '3.10'",
+    "opentelemetry-api>=1.45.1,<1.46; python_version >= '3.10'",
     "starlette>=1.3.1,<2; python_version >= '3.10'",
     "httpx>=0.25",
     # explicit rather than transitive via mcp, so the dependency is stated where it is
