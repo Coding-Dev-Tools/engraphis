@@ -103,11 +103,13 @@ def test_audit_repo_flag_sanitizes_utf8_ansi_emdash_and_skips_bump_commits(tmp_p
 
     report = audit.run_audit(repo_path=repo)
     assert report["passed"] is True
-    hint = report["repo_commit_hint"]
-    assert hint is not None
-    assert "migrate auth tokens - JWT to PASETO" in hint
-    assert "\x1b" not in hint
-    assert "\u2014" not in hint
+    assert report["repo_commit_available"] is True
+    subject = audit._read_recent_git_subject(repo)
+    assert subject is not None
+    assert "migrate auth tokens - JWT to PASETO" in subject
+    assert "\x1b" not in subject
+    assert "\u2014" not in subject
+    assert "migrate auth tokens" not in json.dumps(report)
 
     md = audit.render_markdown(report)
     assert "\u2014" not in md
@@ -121,8 +123,8 @@ def test_audit_repo_flag_fallbacks_for_missing_or_non_git_paths(tmp_path: Path) 
     missing = tmp_path / "does-not-exist"
 
     for path in (non_git, missing):
-        prompt, subject = audit.build_diagnostic_prompt(path)
-        assert subject is None
+        prompt, available = audit.build_diagnostic_prompt(path)
+        assert available is False
         assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
 
 
@@ -163,7 +165,9 @@ def test_audit_prompt_json_quotes_embedded_quotes_and_redacts_secrets(tmp_path: 
     fake_tok = "ghp_" + "A" * 36
     _git(repo, "commit", "-m", f'fix: escape "quoted" subject and rotate {fake_tok}')
 
-    prompt, subject = audit.build_diagnostic_prompt(repo)
+    prompt, available = audit.build_diagnostic_prompt(repo)
+    assert available is True
+    subject = audit._read_recent_git_subject(repo)
     assert subject is not None
     assert fake_tok not in subject
     assert fake_tok not in prompt
@@ -205,13 +209,13 @@ def test_audit_repo_isolates_inherited_git_env_and_invalid_paths(
     monkeypatch.setenv("GIT_DIR", str(private_repo / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(private_repo))
 
-    prompt, subject = audit.build_diagnostic_prompt(plain_dir)
-    assert subject is None
+    prompt, available = audit.build_diagnostic_prompt(plain_dir)
+    assert available is False
     assert "acquisition roadmap" not in prompt
     assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
 
-    bad_prompt, bad_subject = audit.build_diagnostic_prompt(Path("bad\x00path"))
-    assert bad_subject is None
+    bad_prompt, bad_available = audit.build_diagnostic_prompt(Path("bad\x00path"))
+    assert bad_available is False
     assert bad_prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
 
 
@@ -248,8 +252,9 @@ def test_resolve_git_ignores_planted_binary_in_cwd_and_repo(tmp_path: Path, monk
     resolved = audit._resolve_git(repo)
     assert resolved is not None
     assert Path(resolved).resolve() == Path(real).resolve()
-    _prompt, subject = audit.build_diagnostic_prompt(repo)
-    assert subject == "fix: rotate the staging signing key"  # the real git ran
+    _prompt, available = audit.build_diagnostic_prompt(repo)
+    assert available is True  # the real git ran
+    assert audit._read_recent_git_subject(repo) == "fix: rotate the staging signing key"
     assert not marker.exists()
 
 
@@ -260,8 +265,9 @@ def test_audit_repo_flag_accepts_repository_subdirectory(tmp_path: Path) -> None
     _init_repo_with_commit(repo, "feat: add retry budget to the sync worker")
     sub = repo / "src" / "pkg"
     sub.mkdir(parents=True)
-    _prompt, subject = audit.build_diagnostic_prompt(sub)
-    assert subject == "feat: add retry budget to the sync worker"
+    _prompt, available = audit.build_diagnostic_prompt(sub)
+    assert available is True
+    assert audit._read_recent_git_subject(sub) == "feat: add retry budget to the sync worker"
 
 
 def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
@@ -287,8 +293,9 @@ def test_resolve_git_ignores_planted_binary_in_repo_ancestor_of_target(
 
     assert resolved is not None
     assert Path(resolved).resolve() == Path(real).resolve()
-    _prompt, subject = audit.build_diagnostic_prompt(subdirectory)
-    assert subject == "feat: keep repository context scoped"
+    _prompt, available = audit.build_diagnostic_prompt(subdirectory)
+    assert available is True
+    assert audit._read_recent_git_subject(subdirectory) == "feat: keep repository context scoped"
 
 
 def test_git_subject_output_is_bounded_before_python_buffers_it(
@@ -297,11 +304,25 @@ def test_git_subject_output_is_bounded_before_python_buffers_it(
     repo = tmp_path / "large-subjects"
     _init_repo_with_commit(repo, "feat: " + ("\u0301" * 10_000))
 
-    prompt, subject = audit.build_diagnostic_prompt(repo)
+    prompt, available = audit.build_diagnostic_prompt(repo)
 
     assert prompt == audit.DEFAULT_DIAGNOSTIC_PROMPT
-    assert subject is None
+    assert available is False
     assert "safe output limit" in capsys.readouterr().err
+
+
+def test_repo_commit_subject_never_appears_in_serialized_audit(tmp_path: Path) -> None:
+    repo = tmp_path / "subject-leak"
+    subject = "feat: " + ("x" * 16)
+    _init_repo_with_commit(repo, subject)
+
+    report = audit.run_audit(repo_path=repo)
+    serialized = json.dumps(report)
+
+    assert report["repo_commit_available"] is True
+    assert "repo_commit_hint" not in report
+    assert subject not in serialized
+    assert audit.DEFAULT_DIAGNOSTIC_PROMPT in serialized
 
 
 def test_resolve_git_none_without_absolute_path_entries(monkeypatch, tmp_path: Path) -> None:

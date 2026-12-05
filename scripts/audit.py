@@ -10,9 +10,9 @@ database (never touching ENGRAPHIS_DB_PATH, ENGRAPHIS_DB_KEY, or ~/.engraphis/co
   3. Grounded abstention: confirms an undocumented question explicitly abstains
      instead of fabricating a plausible answer from nearest neighbors.
 
-Optionally inspects a local git repository read-only (--repo PATH) to include a
-sanitized recent commit hint in structured output. The copyable diagnostic prompt
-never includes repository-controlled text.
+Optionally inspects a local git repository read-only (--repo PATH) to report whether
+a usable recent commit subject exists. Repository-controlled text is never included
+in the output or copyable diagnostic prompt.
 
     engraphis-audit
     engraphis audit --repo .
@@ -319,12 +319,12 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
     return None
 
 
-def build_diagnostic_prompt(repo_path: Optional[Path] = None) -> tuple[str, Optional[str]]:
-    """Build a static copyable prompt and return any sanitized commit hint separately."""
+def build_diagnostic_prompt(repo_path: Optional[Path] = None) -> tuple[str, bool]:
+    """Build the static copyable prompt and report whether a safe commit subject exists."""
     if repo_path is None:
-        return DEFAULT_DIAGNOSTIC_PROMPT, None
+        return DEFAULT_DIAGNOSTIC_PROMPT, False
     subject = _read_recent_git_subject(repo_path)
-    return DEFAULT_DIAGNOSTIC_PROMPT, subject
+    return DEFAULT_DIAGNOSTIC_PROMPT, subject is not None
 
 
 def _create_isolated_service() -> MemoryService:
@@ -435,7 +435,7 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
         service.close()
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 1)
-    prompt, commit_subject = build_diagnostic_prompt(repo_path)
+    prompt, commit_available = build_diagnostic_prompt(repo_path)
 
     checks = [
         {
@@ -482,7 +482,7 @@ def run_audit(*, repo_path: Optional[Path] = None) -> dict[str, Any]:
         "passed": passed_count == len(checks),
         "score": f"{passed_count}/{len(checks)}",
         "checks": checks,
-        "repo_commit_hint": commit_subject,
+        "repo_commit_available": commit_available,
         "diagnostic_prompt": prompt,
         "test_url": AUDIT_URL,
     }
@@ -556,8 +556,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         type=Path,
         default=None,
         help=(
-            "Optional local git repository path (read-only) to return a sanitized commit hint "
-            "separately from the copyable diagnostic prompt."
+            "Optional local git repository path (read-only) to report whether a usable recent "
+            "commit subject exists; repository text is never returned."
         ),
     )
     fmt = parser.add_mutually_exclusive_group()
