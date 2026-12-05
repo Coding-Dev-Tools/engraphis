@@ -160,7 +160,7 @@ that README from PyPI and fails against an older release. Keep the `server.json`
 lockstep with the package version (`tests/test_packaging.py` enforces this).
 
 After the first release that ships `engraphis-audit`, remove the temporary "new in the next
-release" notes and the pinned `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@01e9ab3d04c229716249a1276c3c3e845fd8c8ec`
+release" notes and the pinned `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@2aca890cc00a06f2b2e9a691a95365ff47a4879a`
 preview command from `README.md` and `docs/recipes/*.md`.
 
 ## Public installed evidence
