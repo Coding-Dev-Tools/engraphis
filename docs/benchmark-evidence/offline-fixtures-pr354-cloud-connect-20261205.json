@@ -6,7 +6,7 @@
     "python": "3.11.17",
     "vector_backend": "numpy"
   },
-  "generated_on": "2026-12-02",
+  "generated_on": "2026-12-05",
   "privacy": {
     "contains_answers": false,
     "contains_customer_data": false,
@@ -103,7 +103,7 @@
   ],
   "schema": "engraphis-public-offline-fixtures/v1",
   "suite": {
-    "digest": "848817cccada7059a3133fb7253f9e6c7930ad72bea633b6d9776699618ea3aa",
+    "digest": "5363f0d9b2c8562c18306df292dbfc0f913e2fcde9572251d7a5929308f34a1f",
     "digest_method": "sha256(canonical compact JSON mapping each sorted path to its file SHA-256)",
     "files": {
       "engraphis/__init__.py": "1f983036aba6e76faf62d3a3b070f4a61471ea4338a383b48c9ae4784d7b07a0",
@@ -206,7 +206,7 @@
       "engraphis/mcp_classic_cli.py": "778122b121a1c654b8f85810fad05d9c8d7799cf13903d7dc274938b51008da0",
       "engraphis/mcp_cli.py": "f94e63805aa05cb913e48200819473b86b9623b2b958578f41f025adb0f1a21e",
       "engraphis/mcp_http_cli.py": "c0605c53ff53ffde8d98d02ca2812e3c2c792a34e260b0a197433fb0ed2455af",
-      "engraphis/mcp_server.py": "f7aacd4846a506edde59c5ccd163e0bc1acbd06a00075d95d80aeabd84283ea0",
+      "engraphis/mcp_server.py": "2983dc4b97c69dd6bf7f972839389d4883cd871fcaafb48d2300c99823e79e42",
       "engraphis/mcp_stdio_bridge.py": "a2e64883f4737415c633e9a69c1f3bdafe1860e1ee97d579dfc16814dd36c480",
       "engraphis/models.py": "6e76e97db0aca3805c6f582ea78cc6e1c0ccd2665e16fd8ab81eb91b94141b51",
       "engraphis/netutil.py": "15cd7c9d0792b5a95d0a722d94e433cf6d07182777f26bdf19f047270673b08b",
@@ -217,7 +217,7 @@
       "engraphis/redirector.py": "5ba964b81f09008c9369180cb49d247519000763274aabc5e046215b12fa641d",
       "engraphis/routes/__init__.py": "f0d59080212cfa0d9b50877bca28e5832d1ae917899500d52c68b1c8821231af",
       "engraphis/routes/memory.py": "53d233c3d7a7293d41f1d9e5b313de038f75fa08425581b20f0ee91d211386de",
-      "engraphis/routes/v2_api.py": "5c0dc7200613281221db6a0bbadaba68da916954202cb7a6062083c24034cb4a",
+      "engraphis/routes/v2_api.py": "508ad415f0a82467139adb91ef4b11ccd403d9ead48ed334663de5a75cb3b168",
       "engraphis/routes/vault.py": "503304c177cf4d81bec5a9836731c0c32b62159175dea6d0fb8ce30c97a2bc6b",
       "engraphis/service.py": "04aa78e471bbdb083846a69417efc042eac9467c6fae28fac409834049eb92fa",
       "engraphis/service_context.py": "0cd84538ca18b07d6440fa4cb0147510eacef2af5cf04b7a0519f2ac15a7ff87",
