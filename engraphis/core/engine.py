@@ -3816,6 +3816,7 @@ class MemoryEngine:
                     reason
                     or f"promoted from {old.scope.value} to {target_scope.value}"
                 ),
+                _recorded_at=now,
             )
             if not self.store.has_link(promoted_id, old.id, relation="promotes"):
                 self.store.add_link(
