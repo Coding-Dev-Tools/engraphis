@@ -298,7 +298,7 @@ def test_nvidia_nim_strict_immutable_policy_requires_space_version(monkeypatch):
 
 def test_nvidia_nim_failure_redacts_api_key_and_endpoint(monkeypatch, caplog):
     httpx = pytest.importorskip("httpx")
-    secret_key = "nvapi-super-secret-value-999"
+    secret_key = "nvapi-" + "super-secret-value-999"
 
     class _FailingClient:
         def __init__(self, **_kwargs):

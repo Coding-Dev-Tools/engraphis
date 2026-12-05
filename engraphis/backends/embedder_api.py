@@ -108,6 +108,12 @@ def _validate_preset_base_url(value: str) -> str:
         raise ValueError("embedding base URL contains an invalid host")
     if parts.query or parts.fragment:
         raise ValueError("embedding base URL must not contain a query string or fragment")
+    try:
+        addr = ipaddress.ip_address(hostname.strip("[]"))
+    except ValueError:
+        addr = None
+    if addr is not None and (addr.is_link_local or addr.is_unspecified or addr.is_multicast):
+        raise ValueError("embedding base URL targets a disallowed IP address")
     return urlunsplit((scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
 
 
@@ -164,7 +170,7 @@ class ApiEmbedder:
         embedding_identity: Optional[str] = None,
     ) -> None:
         self.model = model
-        self._base_url = (base_url or _DEFAULT_BASE_URL).strip()
+        self._base_url = _validate_preset_base_url((base_url or _DEFAULT_BASE_URL).strip())
         self._space_version = (space_version or "").strip()
         self._api_key_env = (api_key_env or _DEFAULT_API_KEY_ENV).strip()
         if api_key is not None:
@@ -303,13 +309,19 @@ class ApiEmbedder:
             # dimension. Unknown is represented by the only truthful width: zero.
             return np.empty((0, self._dim or 0), dtype=np.float32)
 
-        import httpx
+        try:
+            import httpx
+        except ImportError as exc:
+            raise ModuleNotFoundError(
+                "httpx is required for remote API embeddings; install engraphis[server] or httpx",
+                name="httpx",
+            ) from exc
 
         headers = self._build_headers()
         payload = self._build_payload(texts, input_type=resolved_input_type)
 
         try:
-            with httpx.Client(timeout=60.0, trust_env=self.is_remote) as client:
+            with httpx.Client(timeout=60.0, follow_redirects=False, trust_env=self.is_remote) as client:
                 resp = client.post(
                     self._embeddings_url, headers=headers, json=payload
                 )
@@ -440,13 +452,19 @@ class ApiEmbedder:
         self, text: str, *, input_type: Optional[str] = None
     ) -> Optional[list[float]]:
         """Embed a single string via the API."""
-        import httpx
+        try:
+            import httpx
+        except ImportError as exc:
+            raise ModuleNotFoundError(
+                "httpx is required for remote API embeddings; install engraphis[server] or httpx",
+                name="httpx",
+            ) from exc
 
         headers = self._build_headers()
         payload = self._build_payload([text], input_type=input_type)
 
         try:
-            with httpx.Client(timeout=60.0, trust_env=self.is_remote) as client:
+            with httpx.Client(timeout=60.0, follow_redirects=False, trust_env=self.is_remote) as client:
                 resp = client.post(
                     self._embeddings_url, headers=headers, json=payload
                 )

@@ -1885,6 +1885,7 @@ class MemoryEngine:
             and scope != Scope.SESSION
             and self.graph_extractor is not None
             and self.graph_feeder is not None
+            and not is_secret_memory(rec.sensitivity, meta)
         ):
             try:
                 self.graph_feeder(

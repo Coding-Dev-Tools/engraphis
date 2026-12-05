@@ -529,7 +529,9 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
 
     labels = source_metadata if isinstance(source_metadata, dict) else {}
     has_secret_sources = any(
-        metadata_sensitivity(labels.get(str(cite["id"]))) == "secret" for cite in citations
+        (str(cite["id"]) not in labels)
+        or (metadata_sensitivity(labels.get(str(cite["id"]))) == "secret")
+        for cite in citations
     )
     if llm is not None and not has_secret_sources:
         try:

@@ -10452,7 +10452,7 @@ class Store:
         with self._write_operation("mark_memories_sync_exported", commit=commit):
             marks = ",".join("?" for _ in unique)
             rows = self.conn.execute(
-                "SELECT id, workspace_id, repo_id, scope, sensitivity "
+                "SELECT id, workspace_id, repo_id, scope, sensitivity, metadata "
                 f"FROM memories WHERE id IN ({marks})",
                 unique,
             ).fetchall()
@@ -10477,7 +10477,7 @@ class Store:
                 scope = str(row["scope"] or "")
                 if (
                     scope not in (Scope.WORKSPACE.value, Scope.REPO.value)
-                    or is_secret_memory(row["sensitivity"])
+                    or is_secret_memory(row["sensitivity"], _loads(row["metadata"], {}))
                 ):
                     raise ValueError(
                         "sync export markers require a shareable workspace/repo memory"

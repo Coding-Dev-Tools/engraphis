@@ -1608,7 +1608,7 @@ def _structured_prompt(cluster: list[MemoryRecord],
 def _structured_cluster_facts(cluster: list[MemoryRecord], *, llm: Any,
                               subject_hint: str) -> Optional[list[dict]]:
     """LLM + Pydantic validation path. ``None`` means deterministic fallback."""
-    if llm is None:
+    if llm is None or any(is_secret_memory(m.sensitivity, m.metadata) for m in cluster):
         return None
     schema = _structured_output_schema()
     if not schema:
@@ -1735,7 +1735,7 @@ def _build_digest_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and not any(is_secret_memory(m.sensitivity, m.metadata) for m in cluster):
         prompt, prompt_info = _bounded_prose_prompt(cluster)
         summary = _llm_summary(llm, _DIGEST_SYSTEM_PROMPT, prompt)
         if summary:
@@ -2038,7 +2038,7 @@ def _build_profile_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and not any(is_secret_memory(m.sensitivity, m.metadata) for m in sources):
         prompt, prompt_info = _bounded_prose_prompt(
             sources, prefix=f"Subject: {_clean(name, 200)}",
         )

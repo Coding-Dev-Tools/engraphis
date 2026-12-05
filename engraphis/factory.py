@@ -202,6 +202,16 @@ def create_memory_engine(
                 raise
             from engraphis.backends.embedder_st import DeterministicEmbedder
 
+            missing_httpx = isinstance(exc, ModuleNotFoundError) and getattr(exc, "name", None) == "httpx"
+            reason = (
+                "configured remote embedder requires httpx (install engraphis[server] or httpx); "
+                "semantic vector retrieval and semantic grounding are disabled"
+                if missing_httpx
+                else (
+                    "configured remote embedding endpoint was unreachable during startup; "
+                    "semantic vector retrieval and semantic grounding are disabled"
+                )
+            )
             logging.getLogger("engraphis").warning(
                 "Configured embedder dimension probe failed (%s); falling back to %d-dim "
                 "deterministic embedder",
@@ -210,10 +220,7 @@ def create_memory_engine(
             )
             embedder = DeterministicEmbedder(
                 embed_dim,
-                semantic_support_reason=(
-                    "configured remote embedding endpoint was unreachable during startup; "
-                    "semantic vector retrieval and semantic grounding are disabled"
-                ),
+                semantic_support_reason=reason,
             )
             owned.append(embedder)
             resolved_dim = embedder.dim
