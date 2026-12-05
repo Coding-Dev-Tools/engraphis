@@ -845,6 +845,91 @@
     renderFeatureCtas();
   }
 
+  function applyConnectedLicense(license) {
+    if (!license) return;
+    state.license = license;
+    updatePlanBadge();
+    renderSidebarCta();
+    renderCloudAccountSettings();
+    if (state.view === 'manage' && state.manageTab === 'plans') {
+      renderLicenseStatus(state.license);
+      renderPlans();
+    }
+    const planName = String(license.plan || 'Pro').toUpperCase();
+    const access = licenseAccessState(license);
+    if (access === 'active' || access === 'trial') {
+      const stateDesc = access === 'trial' ? 'trial' : 'plan';
+      showNotice(`Engraphis Cloud connected! ${planName} ${stateDesc} is active.`);
+    } else {
+      showNotice('Engraphis Cloud connected. Visit your account portal to activate a plan or trial.');
+    }
+  }
+
+  // A connect token binds this installation to one hosted organization, so Ledger redeems
+  // only a token the owner typed into this dialog; a link can never supply one (see
+  // scrubConnectTokensFromUrl). One exchange runs at a time: the token is single-use.
+  const CONNECT_TOKEN_LABEL = 'Connect with token';
+  let cloudConnectInFlight = false;
+
+  function licenseHasCloudSession(license = state.license) {
+    return Boolean(license && license.plan_source && license.plan_source !== 'local');
+  }
+
+  function syncConnectTokenButtons() {
+    all('[data-cloud-connect]').forEach(control => {
+      control.disabled = cloudConnectInFlight;
+      control.textContent = cloudConnectInFlight ? 'Connecting…' : CONNECT_TOKEN_LABEL;
+    });
+  }
+
+  function connectTokenButton() {
+    const control = button(CONNECT_TOKEN_LABEL, 'secondary-button', () => { void promptConnectToken(); });
+    control.dataset.cloudConnect = 'true';
+    control.disabled = cloudConnectInFlight;
+    if (cloudConnectInFlight) control.textContent = 'Connecting…';
+    return control;
+  }
+
+  async function promptConnectToken() {
+    if (cloudConnectInFlight) return;
+    // Any configured session is replaced, including a lapsed or not-yet-confirmed one.
+    const replacing = licenseHasCloudSession() || licenseHasHostedAccess();
+    const response = await dialogs.open({
+      title: replacing ? 'Replace the Engraphis Cloud connection?' : 'Connect Engraphis Cloud',
+      message: replacing
+        ? 'This installation is already connected to Engraphis Cloud. A new connect token replaces the current cloud session. Only use a token you generated in your own Engraphis Cloud account portal (starts with engr_ct_):'
+        : 'Enter the connect token from your Engraphis Cloud account portal (starts with engr_ct_):',
+      fields: [{
+        name: 'token',
+        type: 'password',
+        label: 'Connect token',
+        placeholder: 'engr_ct_...',
+        required: true,
+        maxLength: 512,
+      }],
+      confirmLabel: replacing ? 'Replace connection' : 'Connect',
+      danger: replacing,
+    });
+    const token = response && typeof response.token === 'string' ? response.token.trim() : '';
+    if (!token || cloudConnectInFlight) return;
+    cloudConnectInFlight = true;
+    syncConnectTokenButtons();
+    try {
+      const result = await api('/cloud/connect', {
+        method: 'POST',
+        body: { token },
+      });
+      if (result && result.license) {
+        applyConnectedLicense(result.license);
+      }
+    } catch (error) {
+      showNotice(`Connect failed: ${error.message}`);
+    } finally {
+      cloudConnectInFlight = false;
+      syncConnectTokenButtons();
+    }
+  }
+
   function renderCloudAccountSettings() {
     const target = byId('cloud-account-settings');
     if (!target) return;
@@ -870,7 +955,11 @@
     }
     const actions = node('div', 'automation-policy-actions');
     actions.append(action);
-    if (live) actions.append(button('Configure hosted policy', 'secondary-button', () => switchManageTab('automation')));
+    if (live) {
+      actions.append(button('Configure hosted policy', 'secondary-button', () => switchManageTab('automation')));
+    } else {
+      actions.append(connectTokenButton());
+    }
     target.append(node('p', 'automation-policy-note', detail), actions);
   }
 
@@ -6889,6 +6978,11 @@
         `${reason ? `${reason[0].toUpperCase()}${reason.slice(1)}, so hosted` : 'Hosted'} features are locked until billing is up to date. Local memories are unaffected.`);
     } else if (access === 'inactive') {
       callout('No hosted plan on this installation', 'The local memory engine is free and complete on its own. Cloud Sync, Analytics, Automation and Team administration run in Engraphis Cloud.');
+      if (typeof connectTokenButton === 'function') {
+        const actions = node('div', 'automation-policy-actions');
+        actions.append(connectTokenButton());
+        target.append(actions);
+      }
     }
     const known = license.known_features && typeof license.known_features === 'object' ? license.known_features : {};
     const included = new Set(Array.isArray(license.features) ? license.features : []);
@@ -7274,7 +7368,41 @@
     return bootPromise;
   }
 
+  // A connect token in a link is never redeemed: a crafted local link could otherwise bind
+  // this installation to someone else's organization, and no dialog can show which one a
+  // token belongs to. Tokens are entered only through promptConnectToken. One that reaches
+  // the address bar anyway (fragment or query) is removed so it does not linger in history
+  // or bookmarks, on any host, and is otherwise ignored.
+  function scrubConnectTokensFromUrl() {
+    try {
+      const isConnectToken = value => String(value || '').trim().startsWith('engr_ct_');
+      const scrub = params => {
+        let changed = false;
+        if (params.has('connect_token')) {
+          params.delete('connect_token');
+          changed = true;
+        }
+        if (params.getAll('token').some(isConnectToken)) {
+          params.delete('token');
+          changed = true;
+        }
+        return changed;
+      };
+      const search = new URLSearchParams(location.search);
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      const searchChanged = scrub(search);
+      const fragmentChanged = scrub(fragment);
+      if (!searchChanged && !fragmentChanged) return;
+      const searchStr = search.toString();
+      const fragmentStr = fragment.toString();
+      const nextSearch = searchChanged ? (searchStr ? '?' + searchStr : '') : location.search;
+      const nextHash = fragmentChanged ? (fragmentStr ? '#' + fragmentStr : '') : location.hash;
+      history.replaceState(null, '', location.pathname + nextSearch + nextHash);
+    } catch (_) {}
+  }
+
   async function runBoot() {
+    scrubConnectTokensFromUrl();
     if (localDashboardUrl()) {
       const fragment = new URLSearchParams(location.hash.slice(1));
       if (fragment.has('token')) {
@@ -7310,7 +7438,7 @@
       state.bootFailure = '';
       clearConnectionProblem();
       const requestedManageTab = entry.searchParams.get('tab');
-      if (urlView === 'manage' && ['settings', 'sync', 'analytics'].includes(requestedManageTab)) {
+      if (urlView === 'manage' && ['settings', 'sync', 'analytics', 'plans'].includes(requestedManageTab)) {
         switchManageTab(requestedManageTab);
       }
     } catch (error) {
@@ -7897,5 +8025,48 @@
   byId('sidebar-theme-select').addEventListener('change', event => applyTheme(event.target.value));
   byId('connection-retry').addEventListener('click', () => { void retryConnection(); });
   byId('embedder-recheck').addEventListener('click', () => { void recheckEmbedder(); });
+
+  let lastLicenseCheck = 0;
+  async function checkLicenseOnFocus() {
+    if (!state.booted || state.connectionLost) return;
+    const now = Date.now();
+    if (now - lastLicenseCheck < 10_000) return;
+    lastLicenseCheck = now;
+    try {
+      // GET /license re-serves persisted state; only the refresh route asks Engraphis Cloud
+      // again, so a trial or subscription started in the portal unlocks on return. The
+      // server throttles and backs that call off; this tab asks only while access is not live.
+      const license = licenseHasHostedAccess()
+        ? await api('/license')
+        : await api('/license/refresh', { method: 'POST' });
+      if (!license) return;
+      const prevAccess = licenseAccessState();
+      const prevPlan = licensePlanKey();
+      state.license = license;
+      const nextAccess = licenseAccessState();
+      const nextPlan = licensePlanKey();
+      if (prevAccess !== nextAccess || prevPlan !== nextPlan) {
+        updatePlanBadge();
+        renderSidebarCta();
+        renderCloudAccountSettings();
+        if (state.view === 'manage' && state.manageTab === 'plans') {
+          renderLicenseStatus(state.license);
+          renderPlans();
+        }
+        if (nextAccess === 'active' || nextAccess === 'trial') {
+          const desc = nextAccess === 'trial' ? 'trial' : 'subscription';
+          showNotice(`Engraphis Cloud ${desc} active (${nextPlan.toUpperCase()}).`);
+        }
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('focus', checkLicenseOnFocus);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkLicenseOnFocus();
+    }
+  });
+
   boot();
 })();
