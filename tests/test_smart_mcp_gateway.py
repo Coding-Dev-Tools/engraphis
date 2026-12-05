@@ -969,17 +969,19 @@ def test_smart_mcp_prompts_and_resources_are_registered_and_readable(monkeypatch
 
     briefing = asyncio.run(server.mcp.get_prompt(
         "engraphis_project_briefing",
-        {"workspace": "acme", "repo": "web", "goal": "Ship release"},
+        {"agent": "codex", "workspace": "acme", "repo": "web", "goal": "Ship release"},
     ))
     assert briefing.messages
     assert "engraphis_session" in briefing.messages[0].content.text
+    assert "agent='codex'" in briefing.messages[0].content.text
     assert "acme" in briefing.messages[0].content.text
 
     routed_briefing = asyncio.run(server.mcp.get_prompt(
         "engraphis_project_briefing",
-        {"repo": "web", "goal": "Ship release"},
+        {"agent": "claude-code", "repo": "web", "goal": "Ship release"},
     ))
     routed_briefing_text = routed_briefing.messages[0].content.text
+    assert "agent='claude-code'" in routed_briefing_text
     assert "workspace=" not in routed_briefing_text
     assert "repo='web'" in routed_briefing_text
 

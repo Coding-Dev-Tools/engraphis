@@ -4383,15 +4383,19 @@ def engraphis_conflict_review(
 @smart_mcp.prompt(
     name="engraphis_project_briefing",
     title="Start session and gather project briefing",
-    description="Open a scoped Engraphis session and recall bounded project context before starting work.",
+    description="Open a scoped Engraphis session under the calling agent's stable identity and recall bounded project context.",
 )
 def engraphis_project_briefing(
+    agent: str,
     workspace: str | None = None,
     repo: str | None = None,
     goal: str = "",
 ) -> str:
     """Return a guided prompt for opening a session and retrieving relevant project memory."""
+    if not agent.strip():
+        raise ValueError("agent must be a stable, non-empty identifier")
     scope_parts = []
+    scope_parts.append(f"agent={agent!r}")
     if workspace is not None:
         scope_parts.append(f"workspace={workspace!r}")
     if repo:
