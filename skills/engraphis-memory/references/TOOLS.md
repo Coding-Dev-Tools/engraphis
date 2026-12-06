@@ -532,10 +532,12 @@ The `compaction` field is the context tokens the sweep saved (before → after).
 
 ## Smart gateway
 
-These nine tools are the default Smart MCP surface. The seven tools below expose session,
-discovery, execution, inspection, update, and review operations that are not part of the classic
-direct-tool inventory above. Discovery returns the exact capability schema; executors reject stale
-or mismatched schemas and enforce the declared side-effect boundary.
+These nine tools are the default Smart MCP surface, paired with three guided prompts
+(`engraphis_project_briefing`, `engraphis_session_handoff`, `engraphis_governance_audit`) and two
+read-only resources (`engraphis://protocol`, `engraphis://workspaces`). The seven tools below
+expose session, discovery, execution, inspection, update, and review operations that are not part
+of the classic direct-tool inventory above. Discovery returns the exact capability schema;
+executors reject stale or mismatched schemas and enforce the declared side-effect boundary.
 
 The two overlapping names deliberately have smaller Smart schemas than their Classic sections
 above. Smart `engraphis_remember` accepts only `content`, `workspace`, `repo`, `session_id`,
