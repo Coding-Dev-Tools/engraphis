@@ -4,10 +4,9 @@ export const SMART_SCHEMAS = {
     "properties": {
       "limit": {
         "default": 50,
-        "description": "Max items to return.",
+        "description": "Max total items (1-100).",
         "maximum": 100,
         "minimum": 1,
-        "title": "Limit",
         "type": "integer"
       },
       "repo": {
@@ -21,78 +20,67 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional repo scope.",
-        "title": "Repo"
+        "description": "Repo scope."
       },
       "workspace": {
         "default": "default",
-        "description": "Workspace to review.",
+        "description": "Workspace.",
         "maxLength": 200,
-        "title": "Workspace",
         "type": "string"
       }
     },
-    "title": "engraphis_conflict_reviewArguments",
     "type": "object"
   },
   "engraphis_discover_actions": {
     "properties": {
       "category": {
         "default": "",
-        "description": "Optional area: memory, governance, code, audit, or ops.",
+        "description": "Area: memory|governance|code|audit|ops.",
         "maxLength": 100,
-        "title": "Category",
         "type": "string"
       },
       "intent": {
         "default": "any",
-        "description": "Side effect: any, read, write, admin, or destructive.",
+        "description": "Side effect: any|read|write|admin|destructive.",
         "pattern": "^(any|read|write|admin|destructive)$",
-        "title": "Intent",
         "type": "string"
       },
       "limit": {
         "default": 1,
-        "description": "Number of ranked actions to return.",
+        "description": "Max ranked actions (1-3).",
         "maximum": 3,
         "minimum": 1,
-        "title": "Limit",
         "type": "integer"
       },
       "task": {
-        "description": "Describe the capability; do not paste memory content.",
+        "description": "Capability needed (no memory content).",
         "maxLength": 2000,
         "minLength": 1,
-        "title": "Task",
         "type": "string"
       }
     },
     "required": [
       "task"
     ],
-    "title": "engraphis_discover_actionsArguments",
     "type": "object"
   },
   "engraphis_execute_action": {
     "properties": {
       "arguments": {
         "additionalProperties": true,
-        "description": "Arguments matching its schema.",
-        "title": "Arguments",
+        "description": "Args matching input_schema.",
         "type": "object"
       },
       "capability_id": {
-        "description": "Capability id from discover_actions.",
+        "description": "From discover_actions (15m TTL).",
         "maxLength": 128,
         "minLength": 8,
-        "title": "Capability Id",
         "type": "string"
       },
       "schema_digest": {
-        "description": "Schema digest from discovery.",
+        "description": "Digest from discover_actions.",
         "maxLength": 128,
         "minLength": 8,
-        "title": "Schema Digest",
         "type": "string"
       }
     },
@@ -101,29 +89,25 @@ export const SMART_SCHEMAS = {
       "schema_digest",
       "arguments"
     ],
-    "title": "engraphis_execute_actionArguments",
     "type": "object"
   },
   "engraphis_execute_read": {
     "properties": {
       "arguments": {
         "additionalProperties": true,
-        "description": "Arguments matching its schema.",
-        "title": "Arguments",
+        "description": "Args matching input_schema.",
         "type": "object"
       },
       "capability_id": {
-        "description": "Capability id from discover_actions.",
+        "description": "From discover_actions (15m TTL).",
         "maxLength": 128,
         "minLength": 8,
-        "title": "Capability Id",
         "type": "string"
       },
       "schema_digest": {
-        "description": "Schema digest from discovery.",
+        "description": "Digest from discover_actions.",
         "maxLength": 128,
         "minLength": 8,
-        "title": "Schema Digest",
         "type": "string"
       }
     },
@@ -132,16 +116,14 @@ export const SMART_SCHEMAS = {
       "schema_digest",
       "arguments"
     ],
-    "title": "engraphis_execute_readArguments",
     "type": "object"
   },
   "engraphis_get_memory": {
     "properties": {
       "memory_id": {
-        "description": "Memory id.",
+        "description": "Exact memory ID ('mem_...').",
         "maxLength": 200,
         "minLength": 1,
-        "title": "Memory Id",
         "type": "string"
       },
       "repo": {
@@ -155,28 +137,25 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional repo scope.",
-        "title": "Repo"
+        "description": "Repo scope."
       },
       "workspace": {
         "default": "default",
-        "description": "Memory workspace.",
+        "description": "Workspace.",
         "maxLength": 200,
-        "title": "Workspace",
         "type": "string"
       }
     },
     "required": [
       "memory_id"
     ],
-    "title": "engraphis_get_memoryArguments",
     "type": "object"
   },
   "engraphis_recall_context": {
     "properties": {
       "allow_remote": {
         "default": false,
-        "title": "Allow Remote",
+        "description": "Opt-in BYOK Jev routing (false=local).",
         "type": "boolean"
       },
       "data_classification": {
@@ -190,12 +169,11 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "title": "Data Classification"
+        "description": "With allow_remote: 'public'|'internal'."
       },
       "format": {
         "default": "full",
-        "description": "full or gist.",
-        "title": "Format",
+        "description": "'full' or 'gist' (same budgeted text).",
         "type": "string"
       },
       "k": {
@@ -210,19 +188,17 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": 50,
-        "description": "Count.",
-        "title": "K"
+        "description": "Candidates (1-50, default 50)."
       },
       "packing_mode": {
         "default": "legacy",
-        "title": "Packing Mode",
+        "description": "'legacy' or 'coverage' (spread units).",
         "type": "string"
       },
       "query": {
-        "description": "Question.",
+        "description": "Natural-language memory query.",
         "maxLength": 100000,
         "minLength": 1,
-        "title": "Query",
         "type": "string"
       },
       "repo": {
@@ -236,12 +212,11 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional repo.",
-        "title": "Repo"
+        "description": "Repo filter."
       },
       "retrieval_recipe": {
         "default": "default",
-        "title": "Retrieval Recipe",
+        "description": "'default', 'conversation', or 'long_session'.",
         "type": "string"
       },
       "session_id": {
@@ -254,8 +229,7 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional active session.",
-        "title": "Session Id"
+        "description": "Active session ID."
       },
       "token_budget": {
         "anyOf": [
@@ -269,8 +243,7 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": 1024,
-        "description": "Token cap.",
-        "title": "Token Budget"
+        "description": "Token cap (0-32768, default 1024)."
       },
       "workspace": {
         "anyOf": [
@@ -283,30 +256,26 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional workspace.",
-        "title": "Workspace"
+        "description": "Workspace; omit to inherit session."
       }
     },
     "required": [
       "query"
     ],
-    "title": "smart_recall_contextArguments",
     "type": "object"
   },
   "engraphis_remember": {
     "properties": {
       "claim_kind": {
         "default": "",
-        "description": "Optional claim predicate/category (e.g. 'configured_value').",
+        "description": "Claim predicate paired with subject_key.",
         "maxLength": 200,
-        "title": "Claim Kind",
         "type": "string"
       },
       "content": {
         "description": "Durable fact, decision, preference, or procedure.",
         "maxLength": 100000,
         "minLength": 1,
-        "title": "Content",
         "type": "string"
       },
       "exact_value": {
@@ -320,28 +289,24 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional verbatim source value to copy exactly.",
-        "title": "Exact Value"
+        "description": "Verbatim literal occurring once in content."
       },
       "exact_value_type": {
         "default": "literal",
-        "description": "Literal type: literal, string, identifier, path, number, date, enum, or json.",
+        "description": "literal|string|identifier|path|number|date|enum|json.",
         "maxLength": 32,
-        "title": "Exact Value Type",
         "type": "string"
       },
       "importance": {
         "default": 0.0,
-        "description": "Salience 0 to 1.",
+        "description": "Salience 0..1 (resists decay).",
         "maximum": 1.0,
         "minimum": 0.0,
-        "title": "Importance",
         "type": "number"
       },
       "mtype": {
         "default": "semantic",
-        "description": "Type: semantic, episodic, procedural, or working.",
-        "title": "Mtype",
+        "description": "semantic|episodic|procedural|working.",
         "type": "string"
       },
       "repo": {
@@ -355,8 +320,7 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional repo.",
-        "title": "Repo"
+        "description": "Repo scope."
       },
       "session_id": {
         "anyOf": [
@@ -368,14 +332,12 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional active session.",
-        "title": "Session Id"
+        "description": "Active session ID."
       },
       "subject_key": {
         "default": "",
-        "description": "Optional stable claim subject (e.g. 'api.rate_limit'); keyed supersession is deterministic.",
+        "description": "Stable claim key (e.g. 'api.rate_limit') for supersession.",
         "maxLength": 1000,
-        "title": "Subject Key",
         "type": "string"
       },
       "workspace": {
@@ -390,42 +352,36 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Chosen workspace; omit for session or project routing.",
-        "title": "Workspace"
+        "description": "Workspace; omit for session/repo route/'default'."
       }
     },
     "required": [
       "content"
     ],
-    "title": "smart_rememberArguments",
     "type": "object"
   },
   "engraphis_session": {
     "properties": {
       "action": {
         "default": "start",
-        "description": "Start/resume, or end with handoff.",
-        "title": "Action",
+        "description": "'start' (open/resume) or 'end' (handoff).",
         "type": "string"
       },
       "agent": {
         "default": "",
-        "description": "Optional agent.",
+        "description": "Client name.",
         "maxLength": 200,
-        "title": "Agent",
         "type": "string"
       },
       "force_new": {
         "default": false,
-        "description": "Start only: create a session even if this task is already active.",
-        "title": "Force New",
+        "description": "Start: force new session even if active.",
         "type": "boolean"
       },
       "goal": {
         "default": "",
-        "description": "Optional goal.",
+        "description": "Goal; on start recalls context.",
         "maxLength": 1000,
-        "title": "Goal",
         "type": "string"
       },
       "open_threads": {
@@ -441,14 +397,12 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Unresolved follow-ups.",
-        "title": "Open Threads"
+        "description": "End follow-ups ([] if none)."
       },
       "outcome": {
         "default": "",
-        "description": "Outcome label.",
+        "description": "End outcome.",
         "maxLength": 1000,
-        "title": "Outcome",
         "type": "string"
       },
       "repo": {
@@ -462,29 +416,25 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional repo.",
-        "title": "Repo"
+        "description": "Repo scope."
       },
       "session_id": {
         "default": "",
-        "description": "End ID or exact ended resume source; same owner/scope, no fallback.",
+        "description": "End ID or exact ended resume ID (same owner/scope).",
         "maxLength": 200,
-        "title": "Session Id",
         "type": "string"
       },
       "summary": {
         "default": "",
-        "description": "Final handoff.",
+        "description": "End handoff.",
         "maxLength": 100000,
-        "title": "Summary",
         "type": "string"
       },
       "token_budget": {
         "default": 512,
-        "description": "Start context token budget.",
+        "description": "Start context token cap.",
         "maximum": 32768,
         "minimum": 0,
-        "title": "Token Budget",
         "type": "integer"
       },
       "workspace": {
@@ -499,20 +449,17 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Chosen workspace; omit for saved project routing.",
-        "title": "Workspace"
+        "description": "Workspace; omit for repo route/'default'."
       }
     },
-    "title": "engraphis_sessionArguments",
     "type": "object"
   },
   "engraphis_update_memory": {
     "properties": {
       "actor": {
         "default": "user",
-        "description": "Local actor label; team mode uses caller identity.",
+        "description": "Local actor (team mode uses caller identity).",
         "maxLength": 200,
-        "title": "Actor",
         "type": "string"
       },
       "importance": {
@@ -527,14 +474,12 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional importance 0 to 1.",
-        "title": "Importance"
+        "description": "Salience 0..1."
       },
       "memory_id": {
-        "description": "Memory id.",
+        "description": "Memory ID to update.",
         "maxLength": 200,
         "minLength": 1,
-        "title": "Memory Id",
         "type": "string"
       },
       "mtype": {
@@ -548,8 +493,7 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional type: working|episodic|semantic|procedural.",
-        "title": "Mtype"
+        "description": "working|episodic|semantic|procedural."
       },
       "repo": {
         "anyOf": [
@@ -562,8 +506,7 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional repo scope.",
-        "title": "Repo"
+        "description": "Repo scope."
       },
       "title": {
         "anyOf": [
@@ -576,21 +519,18 @@ export const SMART_SCHEMAS = {
           }
         ],
         "default": null,
-        "description": "Optional title.",
-        "title": "Title"
+        "description": "New title (no secrets)."
       },
       "workspace": {
         "default": "default",
-        "description": "Memory workspace.",
+        "description": "Workspace.",
         "maxLength": 200,
-        "title": "Workspace",
         "type": "string"
       }
     },
     "required": [
       "memory_id"
     ],
-    "title": "engraphis_update_memoryArguments",
     "type": "object"
   }
 } as const;
