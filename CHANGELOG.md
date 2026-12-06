@@ -5,6 +5,15 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Add hosted Team delta sync to `engraphis-sync --team` (also `python -m scripts.sync --team`):
+  incremental pull of approved Team memories and durable tombstones, and `--propose` /
+  `--propose-source` to queue local memories for Team review. Requires a Team server with delta
+  sync. Pulled memories keep the server's `normal`/`sensitive` label and `team-review`
+  provenance; `--repo` pulls also bring workspace-wide memories; a refused proposal batch is
+  bisected so one bad memory is skipped without blocking the rest. Credentials come from
+  `ENGRAPHIS_TEAM_URL`, `ENGRAPHIS_TEAM_TOKEN` + `ENGRAPHIS_TEAM_TOKEN_ORIGIN`, or by default the
+  connected cloud session (refreshed once on HTTP 401). See `docs/SYNC.md`.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.
