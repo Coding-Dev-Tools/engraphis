@@ -847,6 +847,7 @@
 
   function applyConnectedLicense(license) {
     if (!license) return;
+    licenseEpoch += 1;
     state.license = license;
     updatePlanBadge();
     renderSidebarCta();
@@ -870,6 +871,7 @@
   // scrubConnectTokensFromUrl). One exchange runs at a time: the token is single-use.
   const CONNECT_TOKEN_LABEL = 'Connect with token';
   let cloudConnectInFlight = false;
+  let licenseEpoch = 0;
 
   function licenseHasCloudSession(license = state.license) {
     return Boolean(license && license.plan_source && license.plan_source !== 'local');
@@ -913,6 +915,7 @@
     const token = response && typeof response.token === 'string' ? response.token.trim() : '';
     if (!token || cloudConnectInFlight) return;
     cloudConnectInFlight = true;
+    licenseEpoch += 1;
     syncConnectTokenButtons();
     try {
       const result = await api('/cloud/connect', {
@@ -8029,9 +8032,11 @@
   let lastLicenseCheck = 0;
   async function checkLicenseOnFocus() {
     if (!state.booted || state.connectionLost) return;
+    if (typeof cloudConnectInFlight !== 'undefined' && cloudConnectInFlight) return;
     const now = Date.now();
     if (now - lastLicenseCheck < 10_000) return;
     lastLicenseCheck = now;
+    const epoch = typeof licenseEpoch !== 'undefined' ? licenseEpoch : 0;
     try {
       // GET /license re-serves persisted state; only the refresh route asks Engraphis Cloud
       // again, so a trial or subscription started in the portal unlocks on return. The
@@ -8040,6 +8045,8 @@
         ? await api('/license')
         : await api('/license/refresh', { method: 'POST' });
       if (!license) return;
+      if (typeof cloudConnectInFlight !== 'undefined' && cloudConnectInFlight) return;
+      if (typeof licenseEpoch !== 'undefined' && epoch !== licenseEpoch) return;
       const prevAccess = licenseAccessState();
       const prevPlan = licensePlanKey();
       state.license = license;
