@@ -887,3 +887,60 @@ def test_prune_proposal_state_evicts_only_ineligible_entries_over_cap(tmp_path: 
             )
     finally:
         svc.close()
+
+
+def test_sensitivity_upgrade_clears_canonical_and_external_vectors(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path, "ext_sens.db")
+    url = "http://127.0.0.1:8788"
+    deleted_ext: list[list[str]] = []
+
+    class _ExternalIndex:
+        index_identity = "ext-sens-vec"
+
+        def add(self, *a: Any, **k: Any) -> None:
+            pass
+
+        def upsert(self, *a: Any, **k: Any) -> None:
+            pass
+
+        def search(self, *a: Any, **k: Any) -> list[Any]:
+            return []
+
+        def delete(self, ids: list[str]) -> None:
+            deleted_ext.append(list(ids))
+
+    try:
+        svc.engine.index = _ExternalIndex()
+        first = pull_team_delta(
+            svc, workspace="acme", team_url=url, bearer="tok",
+            transport=lambda u, p, h, t: _page([
+                _item("mem_up1", "Runbook escalation rules for billing.", "Billing"),
+            ], cursor="c1"),
+        )
+        assert first["added"] == 1
+        row = svc.store.conn.execute(
+            "SELECT id, sensitivity FROM memories WHERE title='Billing'"
+        ).fetchone()
+        assert row is not None and row["sensitivity"] == "normal"
+        local_id = str(row["id"])
+        assert svc.store.conn.execute(
+            "SELECT COUNT(*) FROM mem_vectors WHERE id=?", (local_id,)
+        ).fetchone()[0] == 1
+
+        upgraded = pull_team_delta(
+            svc, workspace="acme", team_url=url, bearer="tok",
+            transport=lambda u, p, h, t: _page([
+                _item("mem_up1", "Runbook escalation rules for billing.", "Billing", sensitivity="sensitive"),
+            ], cursor="c2"),
+        )
+        assert upgraded["updated"] == 1
+        assert svc.store.conn.execute(
+            "SELECT sensitivity FROM memories WHERE id=?", (local_id,)
+        ).fetchone()[0] == "sensitive"
+        assert svc.store.conn.execute(
+            "SELECT COUNT(*) FROM mem_vectors WHERE id=?", (local_id,)
+        ).fetchone()[0] == 0
+        assert deleted_ext == [[local_id]]
+        assert not svc.store.vector_index_repair_generations("ext-sens-vec", [local_id])
+    finally:
+        svc.close()

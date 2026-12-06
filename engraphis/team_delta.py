@@ -380,6 +380,7 @@ def _raise_cached_sensitivity(service: Any, local_id: str) -> bool:
     shared_tx = index is not None and vector_index_shares_store_transaction(index, service.store)
     repair_target = index_repair_identity(index, service.store) if index is not None else None
     changed = 0
+    repair_generations: dict[str, int] = {}
     with guard_ctx:
         with service.store.write_transaction():
             changed = service.store.conn.execute(
@@ -393,10 +394,16 @@ def _raise_cached_sensitivity(service: Any, local_id: str) -> bool:
                     delete_fn = getattr(index, "delete", None)
                     if callable(delete_fn):
                         delete_fn([local_id], commit=False)
-                elif index is not None and repair_target is not None:
-                    service.store.enqueue_vector_repair(
-                        [local_id], target=repair_target, commit=False,
+                else:
+                    service.store.conn.execute(
+                        "DELETE FROM mem_vectors WHERE id=?",
+                        (local_id,),
                     )
+                    if index is not None and repair_target is not None:
+                        service.store.queue_vector_index_repairs(repair_target, [local_id])
+                        repair_generations = service.store.vector_index_repair_generations(
+                            repair_target, [local_id]
+                        )
         if changed and index is not None and not shared_tx:
             delete_fn = getattr(index, "delete", None)
             remove_fn = getattr(index, "remove", None)
@@ -405,8 +412,10 @@ def _raise_cached_sensitivity(service: Any, local_id: str) -> bool:
                     delete_fn([local_id])
                 elif callable(remove_fn):
                     remove_fn(local_id)
-                if repair_target is not None:
-                    service.store.acknowledge_vector_repair([local_id], target=repair_target)
+                if repair_target is not None and repair_generations:
+                    service.store.acknowledge_vector_index_repairs(
+                        repair_target, repair_generations
+                    )
             except Exception:
                 pass
     return bool(changed)
