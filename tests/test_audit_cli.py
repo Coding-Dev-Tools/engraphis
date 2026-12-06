@@ -282,3 +282,41 @@ def test_resolve_git_handles_quoted_windows_path_entry(monkeypatch, tmp_path: Pa
 def test_sanitize_subject_strips_format_characters() -> None:
     raw = "fix\u200b: a\u202etoken\u2066 swap"
     assert audit._sanitize_subject(raw) == "fix: atoken swap"
+
+
+def test_resolve_git_skips_unreadable_path_entry(monkeypatch, tmp_path: Path) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    good = tmp_path / "good"
+    good.mkdir()
+    exe_name = "git.exe" if os.name == "nt" else "git"
+    good_git = good / exe_name
+    good_git.write_bytes(b"")
+    if os.name != "nt":
+        good_git.chmod(0o755)
+
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if self.parent == blocked.resolve():
+            raise PermissionError("access denied")
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(blocked), str(good)]))
+    resolved = audit._resolve_git(tmp_path / "repo")
+    assert resolved is not None
+    assert Path(resolved).resolve() == good_git.resolve()
+
+
+def test_read_recent_git_subject_stderr_is_ascii_safe_for_unicode_repo_path(
+    tmp_path: Path, capsys
+) -> None:
+    if audit._resolve_git(tmp_path / "elsewhere") is None:
+        pytest.skip("git is not installed on an absolute PATH entry")
+    unicode_dir = tmp_path / "caf\u00e9-\u2014-repo"
+    unicode_dir.mkdir()
+    assert audit._read_recent_git_subject(unicode_dir) is None
+    err = capsys.readouterr().err
+    err.encode("ascii")
+    assert "\u2014" not in err

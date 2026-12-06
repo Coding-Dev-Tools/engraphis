@@ -153,8 +153,11 @@ def _resolve_git(target: Path) -> Optional[str]:
             continue
         for name in names:
             candidate = folder / name
-            if candidate.is_file() and (is_windows or os.access(candidate, os.X_OK)):
-                return str(candidate)
+            try:
+                if candidate.is_file() and (is_windows or os.access(candidate, os.X_OK)):
+                    return str(candidate)
+            except OSError:
+                continue
     return None
 
 
@@ -214,8 +217,10 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
         return None
     if proc.returncode != 0 or not proc.stdout:
         print(
-            f"engraphis-audit: no commit subject from --repo {target} (not a git repository, "
-            "unreadable, or git refused it as unsafe); using generic prompt.",
+            _ascii_safe(
+                f"engraphis-audit: no commit subject from --repo {target} (not a git repository, "
+                "unreadable, or git refused it as unsafe); using generic prompt."
+            ),
             file=sys.stderr,
         )
         return None
