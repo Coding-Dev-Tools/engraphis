@@ -887,3 +887,37 @@ def test_remote_embedder_fail_closed_for_restricted_sensitivity_on_write(tmp_pat
         assert rec.sensitivity == "secret"
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "https://169.254.169.254/v1",
+        "https://0.0.0.0/v1",
+        "https://[fe80::1]/v1",
+        "https://224.0.0.1/v1",
+        "https://provider.example/v1#frag",
+        "http://provider.example/v1",
+    ],
+)
+def test_api_embedder_rejects_disallowed_ips_fragments_and_non_https_remote(bad_url):
+    from engraphis.backends.embedder_api import ApiEmbedder
+
+    with pytest.raises(ValueError):
+        ApiEmbedder(model="model", base_url=bad_url, api_key="key", dim=2)
+
+
+def test_api_embedder_preserves_custom_query_while_preset_forbids_query(monkeypatch):
+    from engraphis.backends.embedder_api import ApiEmbedder
+
+    custom = ApiEmbedder(
+        model="model",
+        base_url="https://provider.example/custom/v1/?tenant=one",
+        api_key="key",
+        dim=2,
+    )
+    assert custom._embeddings_url == "https://provider.example/custom/v1/embeddings?tenant=one"
+
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
+    with pytest.raises(ValueError, match="query string"):
+        create_nvidia_nim_embedder(base_url="https://integrate.api.nvidia.com/v1?tenant=one")
