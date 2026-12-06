@@ -38,6 +38,7 @@ from engraphis.core.poisoning import (
     llm_consolidation_kind,
     pending_llm_consolidation_envelope,
     prompt_eligible,
+    remote_processing_allowed,
 )
 from engraphis.core.textutil import estimate_tokens, jaccard, tokenize
 
@@ -1464,6 +1465,34 @@ def _llm_summary(llm: Any, system_prompt: str, body: str) -> Optional[str]:
         return None
 
 
+class _CallBudgetedLLM:
+    """Bounded per-sweep LLM wrapper that enforces a hard maximum call count."""
+
+    def __init__(self, llm: Any, *, max_calls: int = 10) -> None:
+        self._llm = llm
+        self.max_calls = max(0, int(max_calls))
+        self.calls_used = 0
+
+    def _consume(self) -> None:
+        if self.calls_used >= self.max_calls:
+            raise RuntimeError("consolidation LLM call cap reached")
+        self.calls_used += 1
+
+    def __getattr__(self, name: str):
+        if name in {"chat", "complete", "extract_json"}:
+            target = getattr(self._llm, name)
+            if callable(target):
+                def _wrapped(*args, **kwargs):
+                    self._consume()
+                    return target(*args, **kwargs)
+                return _wrapped
+        return getattr(self._llm, name)
+
+    def close(self) -> None:
+        if hasattr(self._llm, "close"):
+            self._llm.close()
+
+
 def _clean(value: Any, limit: int) -> str:
     """Defang untrusted LLM strings before metadata/title/content storage."""
     return _CONTROL_RE.sub("", str(value or "")).strip()[:limit]
@@ -1593,7 +1622,9 @@ def _structured_prompt(cluster: list[MemoryRecord],
 def _structured_cluster_facts(cluster: list[MemoryRecord], *, llm: Any,
                               subject_hint: str) -> Optional[list[dict]]:
     """LLM + Pydantic validation path. ``None`` means deterministic fallback."""
-    if llm is None:
+    if llm is None or not all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in cluster
+    ):
         return None
     schema = _structured_output_schema()
     if not schema:
@@ -1720,7 +1751,9 @@ def _build_digest_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in cluster
+    ):
         prompt, prompt_info = _bounded_prose_prompt(cluster)
         summary = _llm_summary(llm, _DIGEST_SYSTEM_PROMPT, prompt)
         if summary:
@@ -2017,7 +2050,9 @@ def _build_profile_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in sources
+    ):
         prompt, prompt_info = _bounded_prose_prompt(
             sources, prefix=f"Subject: {_clean(name, 200)}",
         )

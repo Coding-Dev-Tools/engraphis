@@ -542,6 +542,31 @@ def prompt_eligible(provenance: object, metadata: object = None) -> bool:
     )
 
 
+REMOTE_SAFE_SENSITIVITIES = frozenset({"normal", "sensitive"})
+
+
+def remote_processing_allowed(sensitivity: object, metadata: object = None) -> bool:
+    """Whether a memory's sensitivity labels permit sending its text off this machine.
+
+    The single policy for every remote (Jev/LLM) boundary. Only an explicit ``normal``
+    or ``sensitive`` label permits remote processing; an empty, NULL or unknown label
+    is treated as ``secret``, matching the sync-export boundary in ``Store``. A legacy
+    ``metadata["sensitivity"]`` label can only restrict: when present it must also be
+    ``normal`` or ``sensitive``.
+    """
+    if (not isinstance(sensitivity, str)
+            or sensitivity.strip().casefold() not in REMOTE_SAFE_SENSITIVITIES):
+        return False
+    if metadata is None:
+        return True
+    if not isinstance(metadata, Mapping):
+        return False
+    if "sensitivity" not in metadata:
+        return True
+    legacy = metadata["sensitivity"]
+    return isinstance(legacy, str) and legacy.strip().casefold() in REMOTE_SAFE_SENSITIVITIES
+
+
 def edge_provenance_prompt_eligible(provenance: object) -> bool:
     """Reject explicit edge distrust while preserving marker-less legacy edges.
 
