@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import quote, urlsplit
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field, StrictBool, StrictInt
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt, ValidationError as PydanticValidationError
 from starlette.concurrency import run_in_threadpool
 
 from engraphis import entitlements as _entitlements
@@ -3322,6 +3322,18 @@ _entitlement_refresh_failures = 0
 _AUTHORITATIVE_DENIAL_PENDING = threading.Event()
 _authoritative_denial_at = 0.0
 _denied_state_digests: dict = {}
+#: Bumped (under ``_ENTITLEMENT_REFRESH_LOCK``) when an in-dashboard connect starts and again
+#: once it has replaced the session. A refresh captures it before dialing and discards its
+#: answer -- no cache write, no denial, no backoff -- when it changed, so a slow refresh that
+#: still carried the old credential cannot settle state against the new session.
+_cloud_connect_generation = 0
+#: The generation the refresh running on this thread captured; read by the denial path.
+_REFRESH_CONTEXT = threading.local()
+#: ``POST /api/license/refresh`` dials at most this often per process, whatever the number
+#: of open tabs, and its whole round trip (token mint + entitlement read) shares one deadline.
+_FORCED_REFRESH_MIN_INTERVAL_SECONDS = 30.0
+_FORCED_REFRESH_DEADLINE_SECONDS = 10.0
+_forced_refresh_at: Optional[float] = None
 #: Same opt-out vocabulary as ``ENGRAPHIS_UPDATE_CHECK`` (see engraphis/update_check.py).
 _FALSY_SETTINGS = {"0", "false", "no", "off", "disable", "disabled"}
 
@@ -3778,12 +3790,19 @@ def _persisted_state_digest(source: str) -> Optional[str]:
     return None
 
 
-def _mark_authoritative_denial() -> None:
-    """Make an authoritative cloud denial visible before persistence starts."""
+def _mark_authoritative_denial(generation: Optional[int] = None) -> bool:
+    """Make an authoritative cloud denial visible before persistence starts.
+
+    ``generation`` is the connect generation a refresh captured before dialing. When a
+    connect has replaced the session since, the denial answered for the old credential and
+    is dropped (``False``); nothing is marked or persisted.
+    """
 
     global _authoritative_denial_at, _denied_state_digests
     denial_at = time.time()
     with _ENTITLEMENT_REFRESH_LOCK:
+        if generation is not None and generation != _cloud_connect_generation:
+            return False
         _authoritative_denial_at = denial_at
         # Publish the fail-closed state before probing either potentially slow or
         # unavailable persisted source. Readers must not observe paid access while a
@@ -3797,6 +3816,7 @@ def _mark_authoritative_denial() -> None:
         # A later denial owns the newer baseline; never let an older slow probe replace it.
         if _authoritative_denial_at == denial_at:
             _denied_state_digests = digests
+    return True
 
 
 def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) -> bool:
@@ -3832,7 +3852,9 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) 
 def _record_authoritative_denial() -> None:
     """Settle both persisted entitlement sources after a 401/402/403 cloud answer."""
 
-    _mark_authoritative_denial()
+    if not _mark_authoritative_denial(getattr(_REFRESH_CONTEXT, "generation", None)):
+        logger.info("entitlement denial for a replaced cloud session discarded")
+        return
     try:
         from engraphis.cloud_session import record_billing_denial
 
@@ -3847,7 +3869,7 @@ def _record_authoritative_denial() -> None:
         logger.warning("authoritative entitlement denial remains process-local")
 
 
-def _fetch_authoritative_entitlement() -> Optional[dict]:
+def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Optional[dict]:
     """Re-read the plan from the control plane. Returns ``None`` when nothing was cached.
 
     Two steps, in order:
@@ -3860,9 +3882,11 @@ def _fetch_authoritative_entitlement() -> Optional[dict]:
     2. only if that produced no plan — an older control plane — fall back to
        ``GET /v1/entitlements/{organization_id}`` and cache what it says.
 
-    Runs only on the background refresh thread; never on a request thread. No workspace
-    binding is requested, so the issued token carries only the organization-scoped read
-    scopes the entitlements route needs.
+    Runs on the background refresh thread, or on the worker thread of the dashboard's forced
+    ``POST /api/license/refresh`` -- never on ``/api/bootstrap``. That caller passes a
+    monotonic ``deadline`` shared by the token mint and the entitlement read, so a request
+    is never held past it. No workspace binding is requested, so the issued token carries
+    only the organization-scoped read scopes the entitlements route needs.
     """
 
     control = _cloud_control_url()
@@ -3883,9 +3907,14 @@ def _fetch_authoritative_entitlement() -> Optional[dict]:
         # re-resolves the host, closing the same DNS-rebinding window every other
         # outbound client in this package closes.
         control = validate_cloud_base_url(control)
-        access_token, organization_id, _ = access_for_workspace(
-            None, require_compute=False
-        )
+        if deadline is None:
+            access_token, organization_id, _ = access_for_workspace(
+                None, require_compute=False
+            )
+        else:
+            access_token, organization_id, _ = access_for_workspace(
+                None, require_compute=False, deadline=deadline
+            )
     except Exception as exc:  # noqa: BLE001 - offline, lapsed, revoked, invalid
         # A 402 is the control plane's authoritative answer that billing lapsed -- not a
         # transport hiccup. The saved session outranks this cache, so treating it like any
@@ -3914,19 +3943,36 @@ def _fetch_authoritative_entitlement() -> Optional[dict]:
         },
         method="GET",
     )
+    handlers: list = [_NoRedirect()]
+    timeout = _ENTITLEMENT_TIMEOUT_SECONDS
+    if deadline is not None:
+        # The shared deadline bounds the dial, TLS, headers and body as one budget rather
+        # than renewing a per-read socket timeout, so a request thread cannot be held past it.
+        from engraphis.http_deadline import deadline_handlers
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            return None
+        handlers.extend(deadline_handlers(deadline))
     try:
-        with build_pinned_https_opener(_NoRedirect()).open(
-            request, timeout=_ENTITLEMENT_TIMEOUT_SECONDS
+        with build_pinned_https_opener(*handlers).open(
+            request, timeout=timeout
         ) as response:
-            raw = response.read(_ENTITLEMENT_MAX_RESPONSE_BYTES + 1)
+            if deadline is None:
+                raw = response.read(_ENTITLEMENT_MAX_RESPONSE_BYTES + 1)
+            else:
+                from engraphis.http_deadline import read_response
+                raw = read_response(
+                    response, deadline, max_bytes=_ENTITLEMENT_MAX_RESPONSE_BYTES
+                )
     except urllib.error.HTTPError as exc:
         status = exc.code
         # Draining and closing the error body can itself time out or reset, and a sibling
         # ``except`` clause of this ``try`` does not cover an exception raised inside this
         # handler. Leaving it unguarded is how a flaky cloud becomes an unhandled
-        # traceback on a background thread.
+        # traceback on a background thread. A deadline-bound caller only needs the status.
         try:
-            exc.read(_ENTITLEMENT_MAX_RESPONSE_BYTES + 1)
+            if deadline is None:
+                exc.read(_ENTITLEMENT_MAX_RESPONSE_BYTES + 1)
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
@@ -4009,45 +4055,116 @@ def _refresh_entitlement_in_background(known: dict) -> None:
         if _entitlement_refreshing or time.monotonic() < _entitlement_retry_after:
             return
         _entitlement_refreshing = True
-
-    def _run() -> None:
-        global _entitlement_refreshing
-        global _entitlement_refresh_failures
-        global _entitlement_retry_after
-        refreshed = False
-        before = float(known.get("fetched_at") or 0.0)
-        try:
-            fetched = _fetch_authoritative_entitlement()
-            if fetched is not None:
-                _write_entitlement_cache(fetched)
-                refreshed = True
-            else:
-                current = _session_entitlement() or _read_entitlement_cache()
-                refreshed = float(current.get("fetched_at") or 0.0) > before
-        except Exception:  # noqa: BLE001 - a daemon thread must never surface anything
-            pass
-        finally:
-            with _ENTITLEMENT_REFRESH_LOCK:
-                if refreshed:
-                    _entitlement_refresh_failures = 0
-                    _entitlement_retry_after = 0.0
-                else:
-                    _entitlement_refresh_failures += 1
-                    delay = min(
-                        _ENTITLEMENT_RETRY_BASE_SECONDS
-                        * (2 ** min(_entitlement_refresh_failures - 1, 10)),
-                        _ENTITLEMENT_RETRY_MAX_SECONDS,
-                    )
-                    _entitlement_retry_after = time.monotonic() + delay
-                _entitlement_refreshing = False
+        generation = _cloud_connect_generation
+    before = float(known.get("fetched_at") or 0.0)
 
     try:
         threading.Thread(
-            target=_run, name="engraphis-entitlement", daemon=True
+            target=_run_entitlement_refresh, args=(before, generation),
+            name="engraphis-entitlement", daemon=True,
         ).start()
     except Exception:  # noqa: BLE001 - a thread-starved host keeps the cached answer
         with _ENTITLEMENT_REFRESH_LOCK:
             _entitlement_refreshing = False
+
+
+def _run_entitlement_refresh(
+    before: float, generation: int, deadline: Optional[float] = None
+) -> None:
+    """Perform one claimed refresh and settle its backoff. Never raises.
+
+    The caller has already claimed ``_entitlement_refreshing``; this releases it. An answer
+    that arrives after an in-dashboard connect replaced the session (``generation`` moved)
+    is discarded without touching the cache, a denial, or the backoff the connect reset.
+    """
+
+    global _entitlement_refreshing
+    global _entitlement_refresh_failures
+    global _entitlement_retry_after
+    refreshed = False
+    _REFRESH_CONTEXT.generation = generation
+    try:
+        fetched = (
+            _fetch_authoritative_entitlement() if deadline is None
+            else _fetch_authoritative_entitlement(deadline=deadline)
+        )
+        with _ENTITLEMENT_REFRESH_LOCK:
+            superseded = generation != _cloud_connect_generation
+        if superseded:
+            pass
+        elif fetched is not None:
+            _write_entitlement_cache(fetched)
+            refreshed = True
+        else:
+            current = _session_entitlement() or _read_entitlement_cache()
+            refreshed = float(current.get("fetched_at") or 0.0) > before
+    except Exception:  # noqa: BLE001 - a daemon thread must never surface anything
+        pass
+    finally:
+        _REFRESH_CONTEXT.generation = None
+        with _ENTITLEMENT_REFRESH_LOCK:
+            if generation != _cloud_connect_generation:
+                pass
+            elif refreshed:
+                _entitlement_refresh_failures = 0
+                _entitlement_retry_after = 0.0
+            else:
+                _entitlement_refresh_failures += 1
+                delay = min(
+                    _ENTITLEMENT_RETRY_BASE_SECONDS
+                    * (2 ** min(_entitlement_refresh_failures - 1, 10)),
+                    _ENTITLEMENT_RETRY_MAX_SECONDS,
+                )
+                _entitlement_retry_after = time.monotonic() + delay
+            _entitlement_refreshing = False
+
+
+def _force_entitlement_refresh() -> None:
+    """Re-read the plan from the control plane now, on the caller's thread. Never raises.
+
+    The dashboard asks when the owner returns to a tab whose hosted access is not live --
+    typically right after starting a trial or subscribing in the account portal -- because
+    a read of ``/api/license`` only re-serves persisted state and the background refresh
+    waits ``_ENTITLEMENT_REFRESH_SECONDS``. Everything that bounds the background path
+    bounds this one too: no network unless a connected session has a control URL, the
+    operator kill switch, the one-in-flight slot, and the failure backoff. On top of those,
+    forced refreshes are spaced ``_FORCED_REFRESH_MIN_INTERVAL_SECONDS`` apart per process
+    and share one ``_FORCED_REFRESH_DEADLINE_SECONDS`` budget. A refused or throttled call
+    simply leaves the cached answer in place.
+    """
+
+    global _entitlement_refreshing, _forced_refresh_at
+    try:
+        if not _entitlement_refresh_enabled() or not _cloud_control_url():
+            return
+        from engraphis import cloud_session
+
+        if not cloud_session.configured(require_compute=False):
+            return
+        now = time.monotonic()
+        with _ENTITLEMENT_REFRESH_LOCK:
+            if (
+                _entitlement_refreshing
+                or now < _entitlement_retry_after
+                or (
+                    _forced_refresh_at is not None
+                    and 0.0 <= now - _forced_refresh_at < _FORCED_REFRESH_MIN_INTERVAL_SECONDS
+                )
+            ):
+                return
+            _entitlement_refreshing = True
+            _forced_refresh_at = now
+            generation = _cloud_connect_generation
+    except Exception:  # noqa: BLE001 - a forced refresh is best-effort presentation
+        return
+    try:
+        known = _session_entitlement() or _read_entitlement_cache()
+        before = float(known.get("fetched_at") or 0.0)
+    except Exception:  # noqa: BLE001 - an unreadable record is simply "never confirmed"
+        before = 0.0
+    _run_entitlement_refresh(
+        before, generation, deadline=now + _FORCED_REFRESH_DEADLINE_SECONDS
+    )
 
 
 def _plan_entitlement() -> dict:
@@ -4366,6 +4483,20 @@ def get_license():
     }
 
 
+@router.post("/license/refresh")
+def refresh_license():
+    """Re-confirm the hosted plan with Engraphis Cloud now; answers exactly like ``/license``.
+
+    The dashboard calls this when the owner returns to a tab whose hosted access is not
+    live, so a trial or subscription started in the account portal unlocks without a
+    15-minute wait. Throttled, backed off and bounded server-side; it never raises, and an
+    unconnected installation makes no network call at all.
+    """
+
+    _force_entitlement_refresh()
+    return get_license()
+
+
 def _hosted_license_detail() -> dict:
     return {
         "error": "Start or manage Pro and Team in the Engraphis Cloud account portal.",
@@ -4393,6 +4524,169 @@ def hosted_license_only():
 def hosted_trial_status(claim_id: str):
     del claim_id
     raise HTTPException(status_code=501, detail=_hosted_license_detail())
+
+
+_CLOUD_CONNECT_LOCK = threading.Lock()
+
+
+class _CloudConnectReq(BaseModel):
+    # The browser may only redeem a token against the shipped (or operator-configured)
+    # control plane. A request-supplied control URL would let any local caller choose
+    # where a bearer-equivalent connect token is sent, so unknown fields are refused.
+    # Length bounds are checked on the coerced SecretStr in the route handler so a
+    # FastAPI/Pydantic HTTP 422 response can never echo a raw connect token in detail.
+    model_config = {"extra": "forbid", "hide_input_in_errors": True}
+
+    token: SecretStr
+    label: Optional[str] = Field(None, max_length=100)
+    workspace: Optional[str] = Field(None, max_length=100)
+
+
+#: ``device_connect.connect`` opens every failure raised after the control plane redeemed
+#: (and so consumed) the single-use token with this phrase. Retrying that token cannot work,
+#: and the original copy names a local path, so those 409s get fixed copy of their own.
+_CONNECT_TOKEN_SPENT_MARKER = "accepted the token"
+
+
+def _sanitize_cloud_connect_error(exc: Exception) -> tuple[int, str]:
+    raw_status = getattr(exc, "status", 503)
+    status_code = raw_status if isinstance(raw_status, int) and 400 <= raw_status <= 599 else 503
+    if _CONNECT_TOKEN_SPENT_MARKER in str(exc):
+        return (
+            status_code,
+            "This connect token has already been used; generate a new one in your "
+            "account portal.",
+        )
+    if status_code == 409:
+        return (
+            409,
+            "Local Engraphis state files have unsafe permissions or could not be written. "
+            "Check your Engraphis state directory and try again.",
+        )
+    message = " ".join(str(exc).split())
+    if (
+        not message
+        or len(message) > _MANAGED_ERROR_MAX_CHARS
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in message)
+    ):
+        message = "Could not connect this device. Check the connect token and try again."
+    return status_code, message
+
+
+def _cloud_connect_sync(
+    token: str,
+    *,
+    installation_label: Optional[str],
+    workspace_id: Optional[str],
+) -> dict:
+    from engraphis import device_connect
+    from engraphis.private_state import UnsafeStateFile, private_file_stat
+
+    global _authoritative_denial_at, _denied_state_digests, _cloud_connect_generation
+    global _entitlement_refresh_failures, _entitlement_retry_after, _forced_refresh_at
+    with _CLOUD_CONNECT_LOCK:
+        # Bumped before and after the exchange: any refresh whose lifetime overlaps this
+        # connect -- even one that started mid-exchange and read the old credential --
+        # discards its answer instead of settling it against the new session.
+        with _ENTITLEMENT_REFRESH_LOCK:
+            _cloud_connect_generation += 1
+        summary = device_connect.connect(
+            token,
+            installation_label=installation_label,
+            workspace_id=workspace_id,
+        )
+
+        with _ENTITLEMENT_REFRESH_LOCK:
+            _cloud_connect_generation += 1
+            _AUTHORITATIVE_DENIAL_PENDING.clear()
+            _authoritative_denial_at = 0.0
+            _denied_state_digests = {}
+            _entitlement_refresh_failures = 0
+            _entitlement_retry_after = 0.0
+            _forced_refresh_at = None
+
+        cache_path = _entitlement_cache_path()
+        if cache_path is not None:
+            try:
+                if private_file_stat(cache_path, allow_missing=True) is not None:
+                    cache_path.unlink(missing_ok=True)
+            except (OSError, UnsafeStateFile):
+                pass
+
+        safe_summary = {
+            "organization_id": summary.get("organization_id") if isinstance(summary, dict) else None,
+            "plan": summary.get("plan") if isinstance(summary, dict) else None,
+            "cloud_access_active": bool(summary.get("cloud_access_active")) if isinstance(summary, dict) else False,
+            "cloud_features": list(summary.get("cloud_features") or []) if isinstance(summary, dict) else [],
+        }
+        return {
+            "ok": True,
+            "summary": safe_summary,
+            "license": get_license(),
+        }
+
+
+@router.post("/cloud/connect")
+async def cloud_connect(request: Request, response: Response):
+    """Exchange a connect token from Engraphis Cloud to activate Pro/Team trial or subscription.
+
+    Enables web dashboard pairing without requiring the customer to run terminal commands.
+    """
+    from engraphis import device_connect
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        raw_body = await request.json()
+    except Exception:  # noqa: BLE001
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Invalid JSON body.", "status": 422},
+            headers={"Cache-Control": "no-store"},
+        ) from None
+    if not isinstance(raw_body, dict):
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Connect request body must be a JSON object.", "status": 422},
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        req = _CloudConnectReq.model_validate(raw_body)
+    except PydanticValidationError:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Invalid cloud connect request.", "status": 422},
+            headers={"Cache-Control": "no-store"},
+        ) from None
+    raw_token = req.token.get_secret_value()
+    if not raw_token or len(raw_token) > 512:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": "Connect token must be between 1 and 512 characters.", "status": 422},
+            headers={"Cache-Control": "no-store"},
+        )
+    try:
+        return await run_in_threadpool(
+            _cloud_connect_sync,
+            raw_token,
+            installation_label=req.label or None,
+            workspace_id=req.workspace or None,
+        )
+    except device_connect.DeviceConnectError as exc:
+        status_code, message = _sanitize_cloud_connect_error(exc)
+        raise HTTPException(
+            status_code=status_code,
+            detail={"error": message, "status": status_code},
+            headers={"Cache-Control": "no-store"},
+        ) from exc
+    except Exception as exc:
+        # Never echo exception text to the browser: it can carry local paths or
+        # upstream response fragments. The exception type is enough to diagnose.
+        logger.warning("cloud connect failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail={"error": "Could not connect this device. Check the connect token and try again."},
+            headers={"Cache-Control": "no-store"},
+        ) from exc
 
 
 @router.post("/ops/backup")
