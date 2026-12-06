@@ -695,9 +695,10 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
         "body-parser": "^2.4.0",
         "fast-uri": "^3.1.9",
         "hono": "^4.13.18",
-        "minimatch": "^11.0.3",
+        "minimatch": "^11.0.10",
         "proxy-addr": "2.0.8",
         "undici": "^8.12.3",
+        "ws": "^8.23.1",
         "zod": "^4.6.6",
     }
     for name, floor in expected_overrides.items():
@@ -719,6 +720,29 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
     assert "npm audit --omit=dev" in ci
     assert "npm audit --no-package-lock --include=dev" in ci
     assert 'pip install --upgrade "filelock>=4.2.1,<5"' in _text("Dockerfile")
+    glama_dockerfile = _text("Dockerfile.glama")
+    assert "@sha256:" in glama_dockerfile
+    assert 'pip install --upgrade "filelock>=4.2.1,<5"' in glama_dockerfile
+    assert "USER engraphis" in glama_dockerfile
+    assert "ENGRAPHIS_DB_PATH=/tmp/" not in glama_dockerfile
+
+
+def test_fastapi_telemetry_dependency_stays_on_compatible_api_minor():
+    """FastAPI's positional logger call is incompatible with OpenTelemetry API 1.46."""
+    pyproject = _text("pyproject.toml")
+    constraint = "opentelemetry-api>=1.45.1,<1.46; python_version >= '3.10'"
+    optional_dependencies = pyproject.split("[project.optional-dependencies]", 1)[1]
+    optional_dependencies = optional_dependencies.split("\n[", 1)[0]
+    for extra in ("server", "all", "test"):
+        match = re.search(
+            rf"(?ms)^{re.escape(extra)}\s*=\s*\[(.*?)^\]",
+            optional_dependencies,
+        )
+        assert match is not None, f"missing {extra} optional dependency group"
+        assert constraint in match.group(1), f"{extra} extra lost the compatibility pin"
+    assert constraint in _text("requirements.txt"), (
+        "the documented full-stack requirements install lost the compatibility pin"
+    )
 
 
 def test_privileged_publication_jobs_use_no_dependency_cache():
