@@ -949,6 +949,23 @@ class _Proposal:
     size: int
 
 
+def _proposal_accepted(receipt: Any) -> bool:
+    if isinstance(receipt, dict):
+        status = receipt.get("status", "")
+        status = status.strip().lower() if isinstance(status, str) else None
+        if (receipt.get("accepted") is False or receipt.get("ok") is False
+                or status in ("rejected", "failed", "error", "blocked")):
+            return False
+        if status in ("ok", "accepted", "stored", "success"):
+            return True
+        if status == "":
+            proposal_id = receipt.get("id")
+            if (receipt.get("accepted") is True or receipt.get("ok") is True
+                    or (isinstance(proposal_id, str) and proposal_id.strip())):
+                return True
+    raise TeamDeltaError("team API returned an unconfirmed proposal receipt")
+
+
 def push_team_proposals(
     service: Any,
     *,
@@ -1168,21 +1185,10 @@ def push_team_proposals(
         if not isinstance(results, list) or len(results) != len(batch):
             raise TeamDeltaError("team propose response did not return one result per memory")
         accepted_in_batch = 0
-        for cand, item_res in zip(batch, results):
-            item_status = (
-                str(item_res.get("status") or "").strip().lower()
-                if isinstance(item_res, dict)
-                else ""
-            )
-            item_rejected = (
-                isinstance(item_res, dict)
-                and (
-                    item_res.get("accepted") is False
-                    or item_res.get("ok") is False
-                    or item_status in ("rejected", "failed", "error", "blocked")
-                )
-            )
-            if item_rejected:
+        # Validate the complete reply before checkpointing any member of this batch.
+        acknowledgements = [_proposal_accepted(result) for result in results]
+        for cand, accepted in zip(batch, acknowledgements):
+            if not accepted:
                 rejected[cand.local_id] = cand.digest
                 counts["rejected"] += 1
             else:

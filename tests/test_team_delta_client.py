@@ -333,6 +333,33 @@ def test_tombstone_retire_failure_preserves_watermark_for_retry(tmp_path, monkey
         svc.close()
 
 
+@pytest.mark.parametrize("unconfirmed", [None, {}, {"id": " "}, {"status": "unknown"}])
+def test_unconfirmed_proposal_receipt_leaves_the_batch_retryable(tmp_path, unconfirmed):
+    svc = _make_service(tmp_path)
+    try:
+        for text in ("Use weekly ledger snapshots.", "Keep schema migrations reversible."):
+            svc.remember(text, workspace="acme", scope="workspace")
+        batches = []
+        responses = [
+            [{"id": "first"}, unconfirmed],
+            [{"id": "first", "op": "noop"}, {"id": "second", "op": "add"}],
+        ]
+
+        def transport(url, body, headers, timeout):
+            batches.append(body["memories"])
+            return {"results": responses.pop(0)}
+
+        options = dict(workspace="acme", team_url="http://127.0.0.1:8788",
+                       bearer="test", source_filter="all", transport=transport)
+        with pytest.raises(TeamDeltaError, match="proposal receipt"):
+            push_team_proposals(svc, **options)
+        assert push_team_proposals(svc, **options)["proposed_count"] == 2
+        assert len(batches) == 2 and batches[0] == batches[1]
+        assert push_team_proposals(svc, **options)["skipped_already_proposed"] == 2
+    finally:
+        svc.close()
+
+
 def test_propose_bisects_refused_batches_and_skips_the_rejected_item_until_it_changes(tmp_path):
     """The server refuses a whole batch; one bad row must not block the rest of the queue."""
     svc = _make_service(tmp_path, "prop_bisect.db")
