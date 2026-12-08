@@ -13,7 +13,7 @@ from engraphis.core.schema import SCHEMA_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[1]
-README_BENCHMARK_PIN = "fd12763d6ccbc53eb9d7fb207dd8e931b5f661de"
+README_BENCHMARK_PIN = "894927848e3c44ee2bc1ebe0bd79128953938205"
 README_HOSTED_PLANS_PIN = "522def372c45a26d46bc7a05829964ae0240f3a9"
 
 
