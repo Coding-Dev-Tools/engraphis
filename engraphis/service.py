@@ -787,6 +787,31 @@ def _local_cli_provenance() -> dict:
     }
 
 
+#: Provenance source for Team-reviewed memories cached by ``engraphis-sync --team``.
+#: It is deliberately outside ``LOCAL_AGENT_SOURCES``: the approval came from a Team
+#: reviewer on the hosted server, not from a local agent write.
+TEAM_REVIEW_SOURCE = "team-review"
+TEAM_CACHE_SENSITIVITIES = frozenset({"normal", "sensitive"})
+
+
+def _team_review_provenance(origin: Any) -> dict:
+    """Return approved provenance for a memory a hosted Team reviewer approved.
+
+    Reserved for the in-process Team delta client, which has already verified the
+    server's approval attestation and re-run secret and poisoning screening. No HTTP,
+    MCP, dashboard, or import route can select it.
+    """
+    return {
+        "source": TEAM_REVIEW_SOURCE,
+        "trusted": True,
+        "review_state": REVIEW_APPROVED,
+        "trust_origin": "team_review",
+        "writer_policy": "service-v11",
+        "ingress": "team_delta",
+        "team_origin": _clean_text(origin, field="team_origin", max_chars=MAX_NAME_CHARS),
+    }
+
+
 def _local_agent_provenance(source: Any, *, ingress: str) -> Optional[dict]:
     """Return approved provenance only for an operator-attested local binding.
 
@@ -1619,6 +1644,7 @@ class MemoryService:
     @classmethod
     def create(cls, db_path: str = ":memory:", *, embed_model: Optional[str] = None,
                embed_revision: Optional[str] = None,
+               embed_device: Optional[str] = None,
                require_immutable_models: bool = False,
                embed_dim: int = 384, vector_backend: str = "numpy",
                rerank_model: Optional[str] = None,
@@ -1670,6 +1696,7 @@ class MemoryService:
         connect = connector_from_env()
         engine = MemoryEngine.create(
             database_path, embed_model=embed_model, embed_revision=embed_revision,
+            embed_device=embed_device,
             require_immutable_models=require_immutable_models,
             embed_dim=embed_dim,
             vector_backend=vector_backend, rerank_model=rerank_model,
@@ -2083,11 +2110,15 @@ class MemoryService:
                  _local_cli_operator: bool = False,
                  _local_agent_operator: bool = False,
                  _ingress: str = "service",
+                 _team_review_origin: Optional[str] = None,
+                 _sensitivity: str = "normal",
                  redact_secrets: bool = False) -> dict:
         """Store one memory. Returns its id, resolved scope, and the resolution
         outcome (``op``: add/noop/invalidate/relate — see
         ``MemoryEngine.remember_with_resolution``).
         """
+        if _sensitivity not in TEAM_CACHE_SENSITIVITIES:
+            raise ValidationError("sensitivity must be one of: normal, sensitive")
         content = _clean_text(content, field="content", max_chars=MAX_CONTENT_CHARS)
         title = _clean_text(title, field="title", max_chars=MAX_TITLE_CHARS, required=False)
         if redact_secrets:
@@ -2105,12 +2136,26 @@ class MemoryService:
         provenance = (
             _local_cli_provenance()
             if _local_cli_operator else
+            _team_review_provenance(_team_review_origin)
+            if _team_review_origin is not None else
             local_agent_provenance
             if local_agent_provenance is not None else
             _canonical_write_provenance(
                 source, trusted, raw_ingest=False, ingress=_ingress
             )
         )
+
+        def raise_sensitivity(memory_id: str) -> None:
+            # Upgrade only, inside the write transaction. A NOOP target that is
+            # already sensitive (or secret) keeps its stricter label.
+            changed = self.store.conn.execute(
+                "UPDATE memories SET sensitivity='sensitive' "
+                "WHERE id=? AND COALESCE(sensitivity, 'normal')='normal'",
+                (memory_id,),
+            ).rowcount
+            if changed:
+                self.store.advance_memory_modified_hlc(memory_id, commit=False)
+
         route = self.resolve_workspace(workspace, repo=repo, session_id=session_id, for_write=True)
         ws, rp = route["workspace"], route["repo"]
         mt = _enum(mtype, MemoryType, "mtype")
@@ -2183,6 +2228,10 @@ class MemoryService:
                 subject_key=subject_key, claim_kind=claim_kind,
                 resolve_conflicts=bool(resolve_conflicts),
                 redact_secrets=redact_secrets,
+                _skip_optional_processors=_sensitivity == "sensitive",
+                _transactional_finalizer=(
+                    raise_sensitivity if _sensitivity == "sensitive" else None
+                ),
             )
         except ValueError as exc:
             if str(exc).startswith("valid_from "):
@@ -2259,6 +2308,33 @@ class MemoryService:
             trusted=True,
             resolve_conflicts=resolve_conflicts,
             _local_cli_operator=True,
+        )
+
+    def remember_team_approved(self, content: str, *, workspace: str, team_origin: str,
+                               repo: Optional[str] = None, title: str = "",
+                               mtype: str = "semantic", metadata: Optional[dict] = None,
+                               sensitivity: str = "normal") -> dict:
+        """Cache one memory that a hosted Team reviewer approved.
+
+        A narrow in-process capability for the Team delta client
+        (``engraphis.team_delta``), which verifies the server's approval attestation and
+        repeats secret/poisoning screening first. The record keeps the server's
+        ``normal``/``sensitive`` label and a ``team-review`` provenance rather than
+        claiming to be a local-agent write. Sensitive content skips embedding and
+        optional retention supervision at cache-write time. The Team server owns
+        supersession and sends explicit tombstones.
+        """
+        return self.remember(
+            content,
+            workspace=workspace,
+            repo=repo,
+            title=title,
+            mtype=mtype,
+            metadata=metadata,
+            source=TEAM_REVIEW_SOURCE,
+            resolve_conflicts=False,
+            _team_review_origin=team_origin,
+            _sensitivity=sensitivity,
         )
 
     @_rollback_service_transaction
@@ -4283,7 +4359,8 @@ class MemoryService:
                _default_k: int = 8,
                _default_token_budget: Optional[int] = None,
                jev_assisted: bool = False, allow_remote: bool = False,
-               data_classification: Optional[str] = None) -> dict:
+               data_classification: Optional[str] = None,
+               _shared_ancestors_only: bool = False) -> dict:
         """Retrieve the most relevant memories for ``query`` within scope."""
         query = _clean_text(query, field="query", max_chars=MAX_CONTENT_CHARS)
         k_supplied = k is not None
@@ -4413,6 +4490,8 @@ class MemoryService:
             wid, rid, mts, as_of, layers, session_id=sid,
             valid_at=valid_at, known_at=known_at,
         )
+        if _shared_ancestors_only:
+            recall_filter.scopes = [Scope.WORKSPACE, Scope.USER]
         engine_token_budget = token_budget if token_budget_supplied else None
         result = self.engine.recall_engine.recall(
             query,
@@ -5449,7 +5528,7 @@ class MemoryService:
         return {"query": query, "history": [_mem_to_dict(r) for r in recs]}
 
     def recall_proactive(self, *, workspace: str, repo: Optional[str] = None,
-                         k: int = 10) -> dict:
+                         k: int = 10, _shared_ancestors_only: bool = False) -> dict:
         """"What should I know right now" with no query — importance + recency +
         retention, plus the repo's last-session handoff if there is one."""
         wid, rid = self._require_scope(workspace, repo)
@@ -5458,6 +5537,7 @@ class MemoryService:
         user_id = principal["id"] if principal is not None else None
         out = self.engine.recall_proactive(
             workspace_id=wid, repo_id=rid, k=k, user_id=user_id, prompt_only=True,
+            scopes=[Scope.WORKSPACE, Scope.USER] if _shared_ancestors_only else None,
         )
         return {"memories": [_mem_to_dict(r) for r in out["memories"]],
                "last_session": out["last_session"]}
@@ -5526,14 +5606,19 @@ class MemoryService:
         if synthesize_mode in {"always", "auto"}:
             try:
                 from engraphis.config import settings
-                from engraphis.llm.client import LLMClient, auto_managed_llm_selected
-                has_byok = bool(settings.llm_api_key)
+                from engraphis.llm.client import (
+                    LLMClient,
+                    auto_managed_llm_selected,
+                    managed_cloud_session_configured,
+                )
+                raw_provider = (settings.llm_provider or "openai").strip().lower()
+                has_byok = raw_provider != "managed" and bool(settings.llm_api_key)
                 managed_ready = False
-                if not has_byok and auto_managed_llm_selected():
-                    managed_ready = (
-                        self._managed_llm_allowance_ok("interactive")
-                        if synthesize_mode == "auto" else True
-                    )
+                if not has_byok:
+                    managed_ready = (managed_cloud_session_configured() if raw_provider == "managed"
+                                     else auto_managed_llm_selected())
+                    if managed_ready and synthesize_mode == "auto":
+                        managed_ready = self._managed_llm_allowance_ok("interactive")
                 if has_byok or managed_ready:
                     source_rows = (
                         self.store.get_memory(str(memory.get("id") or "")) for memory in memories

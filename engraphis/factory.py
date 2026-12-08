@@ -53,9 +53,12 @@ def _backend_identity(backend: Any, *, configured: str = "") -> dict:
     """Return the configured vs resolved identity for one constructed backend."""
     resolved = type(backend).__name__ if backend is not None else "none"
     identity = str(getattr(backend, "embedding_identity", "") or "") if backend is not None else ""
+    device = str(getattr(backend, "device", "") or "").strip() if backend is not None else ""
     info: dict = {"configured": configured, "resolved": resolved}
     if identity:
         info["identity"] = identity
+    if device:
+        info["device"] = device
     return info
 
 
@@ -126,6 +129,7 @@ def create_memory_engine(
     engine_cls=None,
     embed_model: Optional[str] = None,
     embed_revision: Optional[str] = None,
+    embed_device: Optional[str] = None,
     require_immutable_models: Optional[bool] = None,
     embed_dim: int = 384,
     vector_backend: str = "numpy",
@@ -181,13 +185,14 @@ def create_memory_engine(
         raise
     owned = []
     try:
-        embedder = get_embedder(
-            embed_model,
-            embed_dim,
-            revision=embed_revision,
-            require_immutable_models=require_immutable_models,
-            require_exact=require_exact_backends,
-        )
+        embedder_kwargs: dict[str, Any] = {
+            "revision": embed_revision,
+            "require_immutable_models": require_immutable_models,
+            "require_exact": require_exact_backends,
+        }
+        if embed_device is not None:
+            embedder_kwargs["device"] = embed_device
+        embedder = get_embedder(embed_model, embed_dim, **embedder_kwargs)
         owned.append(embedder)
 
         index = get_vector_index(
@@ -277,11 +282,26 @@ def create_memory_engine(
             except Exception:
                 return False
 
-        def _auto_managed_extractor():
-            from engraphis.llm.client import LLMClient, auto_managed_extractor_allowed
+        def _auto_managed_extractor(text: Optional[str] = None):
+            from engraphis.llm.budget import should_llm_extract
+            from engraphis.llm.client import (
+                auto_managed_extractor_allowed,
+                get_shared_managed_llm_client,
+                managed_admission,
+            )
             if not auto_managed_extractor_allowed():
                 return None
-            return get_extractor("llm_structured", llm=LLMClient(provider="managed"))
+            # Short atomic facts gain nothing from extraction; skip the allowance spend.
+            if text is not None and not should_llm_extract(text)[0]:
+                return None
+            llm = get_shared_managed_llm_client(profile="fast", default_priority="background")
+            # Ingest is background work: keep the interactive reserve, and let the
+            # admission check re-read usage once the rolling window has freed calls.
+            if text is not None and not managed_admission(
+                "background", http=getattr(llm, "_http", None)
+            )[0]:
+                return None
+            return get_extractor("llm_structured", llm=llm)
 
         auto_extractor_factory = (
             None
