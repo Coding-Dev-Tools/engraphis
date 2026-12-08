@@ -54,7 +54,10 @@ from engraphis.core.interfaces import (
     RetrievalPlan,
     RetrievalPolicy,
     SearchFilter,
+    embed_texts,
+    embedding_source_requires_locality,
     embedding_space_fingerprint,
+    is_secret_memory,
 )
 from engraphis.core.retrieval_policy import (
     CANDIDATE_DEPTH_MODES,
@@ -468,7 +471,7 @@ class RecallEngine:
         mark_phase("preparation")
         if embedded_texts:
             try:
-                embedded = self.embedder.embed(embedded_texts)
+                embedded = embed_texts(self.embedder, embedded_texts, input_type="query")
                 if len(embedded) != len(embedded_texts):
                     raise ValueError("semantic embedder returned an unexpected vector count")
                 embedded_iter = iter(embedded)
@@ -2770,6 +2773,11 @@ def _source_safety_metadata(record: MemoryRecord) -> dict:
         out["provenance"] = trust
     if str(quarantine.get("state", "")).casefold() == "quarantined":
         out["quarantine"] = {"state": "quarantined"}
+    # Grounded support scoring keeps secret sources away from remote embedders.
+    if is_secret_memory(record.sensitivity, metadata):
+        out["sensitivity"] = "secret"
+    elif embedding_source_requires_locality(record):
+        out["local_embedding_only"] = True
     return out
 
 

@@ -25,6 +25,7 @@ def _fake_torch(*, available: bool, device_count: int = 1):
 
 def test_default_embed_device_is_unset_and_preserves_offline_behavior(monkeypatch):
     monkeypatch.delenv("ENGRAPHIS_EMBED_DEVICE", raising=False)
+    monkeypatch.delenv("ENGRAPHIS_EMBED_PROVIDER", raising=False)
     monkeypatch.delenv("ENGRAPHIS_EMBED_MODEL", raising=False)
 
     assert resolve_embed_device() is None

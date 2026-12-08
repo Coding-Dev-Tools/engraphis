@@ -52,6 +52,7 @@ from engraphis.core.interfaces import (
     _finite_number,
     _finite_timestamp,
     advance_modified_hlc,
+    is_secret_memory,
     normalize_modified_hlc,
     normalize_closure_observations,
 )
@@ -10542,7 +10543,7 @@ class Store:
         with self._write_operation("mark_memories_sync_exported", commit=commit):
             marks = ",".join("?" for _ in unique)
             rows = self.conn.execute(
-                "SELECT id, workspace_id, repo_id, scope, sensitivity "
+                "SELECT id, workspace_id, repo_id, scope, sensitivity, metadata "
                 f"FROM memories WHERE id IN ({marks})",
                 unique,
             ).fetchall()
@@ -10565,10 +10566,9 @@ class Store:
                         "sync export marker workspace does not own every memory"
                     )
                 scope = str(row["scope"] or "")
-                sensitivity = str(row["sensitivity"] or "secret")
                 if (
                     scope not in (Scope.WORKSPACE.value, Scope.REPO.value)
-                    or sensitivity not in ("normal", "sensitive")
+                    or is_secret_memory(row["sensitivity"], _loads(row["metadata"], {}))
                 ):
                     raise ValueError(
                         "sync export markers require a shareable workspace/repo memory"

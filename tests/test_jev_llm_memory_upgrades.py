@@ -640,11 +640,15 @@ def test_synthesis_llm_never_receives_a_non_remote_safe_source(mode, labels):
 def test_grounded_synthesis_checks_chunk_labels_on_cited_sources(mode, chunk_labels):
     result = _recall_fixture(["Primary database is PostgreSQL 16."])
     result.chunks[0].update(chunk_labels)
+    remote_embedder = _embedder(0.9)
+    remote_embedder.is_remote = True
+    remote_embedder.embed = Mock(wraps=remote_embedder.embed)
     model, adviser = Mock(), Mock(is_available=True)
     answer = build_grounded_answer(
-        "primary database", result, _embedder(0.9), llm=model, synthesis_mode=mode,
+        "primary database", result, remote_embedder, llm=model, synthesis_mode=mode,
         decision_backend=adviser, allow_remote=True, data_classification="internal",
     )
+    remote_embedder.embed.assert_not_called()
     model.complete.assert_not_called()
     adviser.verify_grounded_support_result.assert_not_called()
     assert answer.grounded and not answer.synthesized
