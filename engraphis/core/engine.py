@@ -3346,6 +3346,7 @@ class MemoryEngine:
                         exact_value_span: Optional[tuple[int, int]] = None,
                         clear_exact_value: bool = False) -> dict:
         """Insert a replacement and close its predecessor as one atomic transition."""
+        started_at = now_ts()
         old = self.store.get_memory(memory_id)
         if old is None:
             raise KeyError(f"no memory with id '{memory_id}'")
@@ -3404,9 +3405,10 @@ class MemoryEngine:
                                  code="version_conflict")
         if not _governable_source(old, at=now_ts()):
             raise MemoryConflict("only a current or quarantined memory can be corrected")
-        effective_at = (
-            next_wall_ts_after(old.valid_from) if old.valid_from is not None else now_ts()
-        )
+        # A caller may have sampled this tick long after a backdated source was ingested.
+        # Keep that snapshot on the predecessor side of the half-open transition.
+        floor = started_at if old.valid_from is None else max(started_at, old.valid_from)
+        effective_at = next_wall_ts_after(floor)
         _reject_empty_validity_interval(old, effective_at, action="correction")
 
         def validate_correction() -> Optional[dict]:
