@@ -9,7 +9,7 @@ import pytest
 from engraphis.core import engine as core_engine
 from engraphis.core import store as core_store
 from engraphis.core.engine import FactSpec, MemoryEngine
-from engraphis.core.interfaces import MemoryType, Scope
+from engraphis.core.interfaces import MemoryType, Scope, SearchFilter
 
 _T0 = 2000.0
 _TICK = 0.015625
@@ -571,6 +571,39 @@ def test_stepped_promote_advances_past_same_tick_predecessor(tmp_path, stepped_c
         assert len(clock.sleeps) >= 2
         _assert_closed_one_tick_later(eng, mem["id"])
         assert eng.store.get_memory(promoted["id"]).valid_from >= _T0
+    finally:
+        eng.close()
+
+
+def test_promotion_history_stays_visible_until_destination_is_ingested(tmp_path, monkeypatch):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        sid = eng.store.start_session(wid, repo_id=rid)
+        clock = _T0
+        monkeypatch.setattr(core_store, "now_ts", lambda: clock)
+        monkeypatch.setattr(core_engine, "now_ts", lambda: clock)
+        source = eng.remember("Use full jitter.", workspace_id=wid, repo_id=rid,
+                              session_id=sid, scope=Scope.SESSION)
+
+        promotion_time = clock = _T0 + 1
+        ingestion_time = promotion_time + 1
+        add_memory = eng.store.add_memory
+
+        def add_at_next_tick(record, **kwargs):
+            nonlocal clock
+            clock = ingestion_time
+            return add_memory(record, **kwargs)
+
+        monkeypatch.setattr(eng.store, "add_memory", add_at_next_tick)
+        destination = eng.promote(source, Scope.REPO)["id"]
+
+        def visible_at(known_at):
+            flt = SearchFilter(workspace_id=wid, repo_id=rid, session_id=sid,
+                               include_ancestors=True, valid_at=promotion_time, known_at=known_at)
+            return [record.id for record in eng.store.list_memories(flt)]
+
+        assert visible_at(promotion_time) == [source]
+        assert visible_at(ingestion_time) == [destination]
     finally:
         eng.close()
 

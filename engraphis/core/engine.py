@@ -3816,7 +3816,9 @@ class MemoryEngine:
                     reason
                     or f"promoted from {old.scope.value} to {target_scope.value}"
                 ),
-                _recorded_at=now,
+                # A historical reader can learn of the source closure only once
+                # the wider-scope destination is visible on its knowledge timeline.
+                _recorded_at=max(now, promoted.ingested_at or now),
             )
             if not self.store.has_link(promoted_id, old.id, relation="promotes"):
                 self.store.add_link(
