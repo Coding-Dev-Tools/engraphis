@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.request
 import weakref
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Optional
@@ -3334,6 +3335,7 @@ _entitlement_refresh_failures = 0
 _AUTHORITATIVE_DENIAL_PENDING = threading.Event()
 _authoritative_denial_at = 0.0
 _denied_state_digests: dict = {}
+_unpersisted_denial_binding = None
 #: Bumped (under ``_ENTITLEMENT_REFRESH_LOCK``) when an in-dashboard connect starts and again
 #: once it has replaced the session. A refresh captures it before dialing and discards its
 #: answer -- no cache write, no denial, no backoff -- when it changed, so a slow refresh that
@@ -3804,7 +3806,14 @@ def _persisted_state_digest(source: str) -> Optional[str]:
     return None
 
 
-def _mark_authoritative_denial(generation: Optional[int] = None) -> bool:
+def _confirmed_entitlement_digest(known: dict, source_digest: Optional[str]) -> Optional[str]:
+    """Fingerprint just the normalized entitlement and its authoritative confirmation time."""
+    if source_digest is None:
+        return None
+    return hashlib.sha256(json.dumps(known, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _mark_authoritative_denial(generation: Optional[int] = None, *, unpersisted_binding=None) -> bool:
     """Make an authoritative cloud denial visible before persistence starts.
 
     ``generation`` is the connect generation a refresh captured before dialing. When a
@@ -3812,28 +3821,42 @@ def _mark_authoritative_denial(generation: Optional[int] = None) -> bool:
     is dropped (``False``); nothing is marked or persisted.
     """
 
-    global _authoritative_denial_at, _denied_state_digests
+    global _authoritative_denial_at, _denied_state_digests, _unpersisted_denial_binding
+    with _ENTITLEMENT_REFRESH_LOCK:
+        previous = _denied_state_digests
+    if unpersisted_binding is not None and (
+        unpersisted_binding.identity is None or unpersisted_binding.was_replaced()
+    ):
+        return False
     denial_at = time.time()
+    baseline = {"session": None, "cloud": None}
     with _ENTITLEMENT_REFRESH_LOCK:
         if generation is not None and generation != _cloud_connect_generation:
             return False
+        if unpersisted_binding is not None and previous is not _denied_state_digests:
+            return False  # a newer denial or connect won during the unlocked identity read
         _authoritative_denial_at = denial_at
         # Publish the fail-closed state before probing either potentially slow or
         # unavailable persisted source. Readers must not observe paid access while a
         # network-mounted state directory is blocking the digest capture below.
-        _denied_state_digests = {"session": None, "cloud": None}
+        _denied_state_digests = baseline
+        _unpersisted_denial_binding = unpersisted_binding
         _AUTHORITATIVE_DENIAL_PENDING.set()
-    digests = {
-        source: _persisted_state_digest(source) for source in ("session", "cloud")
-    }
+    if unpersisted_binding is None:
+        digests = {source: _persisted_state_digest(source) for source in ("session", "cloud")}
+    else:
+        digests = {
+            "session": _confirmed_entitlement_digest(*_session_entitlement_snapshot()),
+            "cloud": _confirmed_entitlement_digest(*_read_entitlement_cache_snapshot()),
+        }
     with _ENTITLEMENT_REFRESH_LOCK:
         # A later denial owns the newer baseline; never let an older slow probe replace it.
-        if _authoritative_denial_at == denial_at:
+        if _denied_state_digests is baseline:
             _denied_state_digests = digests
     return True
 
 
-def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) -> bool:
+def _clear_superseded_denial(known_source: str, observed_digest: Optional[str], expected: dict) -> bool:
     """Clear the process guard only for an answer parsed from post-denial bytes.
 
     ``observed_digest`` fingerprints the exact bytes ``known`` was parsed from, captured
@@ -3846,6 +3869,8 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) 
     not resurrect grants the control plane just refused. Unknown digests on either side
     (unreadable state at denial or parse time) can never prove supersession, so the
     guard sticks — fail-closed — until the next denial cycle or process restart.
+    A process-only denial compares the normalized entitlement and its confirmation time.
+    Only the denial observed before the read may be cleared.
     """
 
     global _authoritative_denial_at
@@ -3853,6 +3878,7 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) 
         baseline = _denied_state_digests.get(known_source)
         if (
             _AUTHORITATIVE_DENIAL_PENDING.is_set()
+            and expected is _denied_state_digests
             and baseline is not None
             and observed_digest is not None
             and observed_digest != baseline
@@ -3864,11 +3890,38 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) 
     return False
 
 
-def _record_authoritative_denial(binding=None) -> None:
-    """Settle both persisted entitlement sources after a 401/402/403 cloud answer."""
-    from engraphis.cloud_session import entitlement_settlement
+@contextmanager
+def _entitlement_connect_lock(deadline: Optional[float]):
+    if deadline is None:
+        with _CLOUD_CONNECT_LOCK:
+            yield
+        return
+    from engraphis.http_deadline import remaining_time
 
-    with _CLOUD_CONNECT_LOCK, entitlement_settlement(binding) as persist:
+    if not _CLOUD_CONNECT_LOCK.acquire(timeout=remaining_time(deadline)):
+        raise TimeoutError("entitlement settlement deadline exceeded")
+    try:
+        remaining_time(deadline)
+        yield
+    finally:
+        _CLOUD_CONNECT_LOCK.release()
+
+
+def _record_authoritative_denial(binding=None, *, deadline: Optional[float] = None) -> None:
+    """Settle an authoritative denial only against the credential that received it."""
+    from engraphis.cloud_session import CloudSessionError, entitlement_settlement
+
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(_entitlement_connect_lock(deadline))
+            persist = locks.enter_context(entitlement_settlement(binding, deadline=deadline))
+        except (CloudSessionError, OSError):
+            # Without serialization we cannot safely touch either file. Readers recheck
+            # this revision so a CLI reconnect cannot inherit the process-only denial.
+            if binding is not None:
+                _mark_authoritative_denial(getattr(_REFRESH_CONTEXT, "generation", None),
+                                           unpersisted_binding=binding)
+            return
         if persist is not None:
             _settle_authoritative_denial(persist)
 
@@ -3944,7 +3997,7 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
         # ``cloud_access_active`` true and every paid feature ticked on the dashboard
         # forever, which is the same defect 402 was fixed for.
         if binding is not None and getattr(exc, "status", None) in (401, 402, 403):
-            _record_authoritative_denial(binding)
+            _record_authoritative_denial(binding, deadline=deadline)
         return None
     if not access_token or not organization_id:
         return None
@@ -3999,7 +4052,7 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
             except (OSError, ValueError, http.client.HTTPException):
                 pass
         if status in (401, 402, 403):
-            _record_authoritative_denial(binding)
+            _record_authoritative_denial(binding, deadline=deadline)
         return None
     except Exception:  # noqa: BLE001 - transport, TLS, and URL failures are all "not now"
         return None
@@ -4108,12 +4161,12 @@ def _run_entitlement_refresh(
             _fetch_authoritative_entitlement() if deadline is None
             else _fetch_authoritative_entitlement(deadline=deadline)
         )
-        with _CLOUD_CONNECT_LOCK:
+        with _entitlement_connect_lock(deadline):
             if generation == _cloud_connect_generation:
                 if fetched is not None:
                     from engraphis.cloud_session import entitlement_settlement
 
-                    with entitlement_settlement(_REFRESH_CONTEXT.fetched_revision) as persist:
+                    with entitlement_settlement(_REFRESH_CONTEXT.fetched_revision, deadline=deadline) as persist:
                         if persist is not None:
                             _write_entitlement_cache(fetched)
                             refreshed = True
@@ -4190,6 +4243,53 @@ def _force_entitlement_refresh() -> None:
     )
 
 
+def _pending_denial_entitlement() -> Optional[dict]:
+    """Resolve a process denial, or reread ordinary state after a credential switch."""
+    with _ENTITLEMENT_REFRESH_LOCK:
+        baseline = _denied_state_digests
+        binding = _unpersisted_denial_binding
+        denied_at = _authoritative_denial_at
+    # Reads are safe here: only access is overridden. Keeping the last known paid plan
+    # lets the UI direct a lapsed Team customer to billing without restoring any grant.
+    known, observed_digest = _session_entitlement_snapshot()
+    known_source = "session"
+    if not known:
+        known, observed_digest = _read_entitlement_cache_snapshot()
+        known_source = "cloud"
+    if binding is not None and binding.was_replaced():
+        with _ENTITLEMENT_REFRESH_LOCK:
+            if _denied_state_digests is baseline:
+                _AUTHORITATIVE_DENIAL_PENDING.clear()
+                return None
+    try:
+        known_checked_at = float(known.get("fetched_at") or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        known_checked_at = 0.0
+    if binding is not None:
+        # An unrelated edit to the session file cannot re-confirm a denied credential.
+        observed_digest = _confirmed_entitlement_digest(known, observed_digest)
+    if (
+        known
+        and bool(known.get("cloud_access_active"))
+        and (binding is None or known_checked_at >= denied_at)
+        and _clear_superseded_denial(known_source, observed_digest, baseline)
+    ):
+        return _resolved_entitlement(known, source=known_source)
+    with _ENTITLEMENT_REFRESH_LOCK:
+        denial_checked_at = _authoritative_denial_at
+    plan = _normalized_plan(known.get("plan")) if known else "pro"
+    denied = {
+        "plan": plan,
+        "features": [],
+        "cloud_access_active": False,
+        "organization_id": str(known.get("organization_id") or "") if known else "",
+        "fetched_at": max(known_checked_at, denial_checked_at),
+    }
+    denied.update(_trial_facts(known) if known else _unknown_trial_facts())
+    _refresh_entitlement_in_background(denied)
+    return _resolved_entitlement(denied, source="authoritative_denial")
+
+
 def _plan_entitlement() -> dict:
     """Resolve the customer's plan without ever blocking on the network.
 
@@ -4239,36 +4339,9 @@ def _plan_entitlement() -> dict:
         entitlement.update(_unknown_trial_facts())
         return entitlement
     if _AUTHORITATIVE_DENIAL_PENDING.is_set():
-        # Reads are safe here: only access is overridden. Keeping the last known paid plan
-        # lets the UI direct a lapsed Team customer to billing without restoring any grant.
-        known, observed_digest = _session_entitlement_snapshot()
-        known_source = "session"
-        if not known:
-            known, observed_digest = _read_entitlement_cache_snapshot()
-            known_source = "cloud"
-        try:
-            known_checked_at = float(known.get("fetched_at") or 0.0)
-        except (TypeError, ValueError, OverflowError):
-            known_checked_at = 0.0
-        if (
-            known
-            and bool(known.get("cloud_access_active"))
-            and _clear_superseded_denial(known_source, observed_digest)
-        ):
-            return _resolved_entitlement(known, source=known_source)
-        with _ENTITLEMENT_REFRESH_LOCK:
-            denial_checked_at = _authoritative_denial_at
-        plan = _normalized_plan(known.get("plan")) if known else "pro"
-        denied = {
-            "plan": plan,
-            "features": [],
-            "cloud_access_active": False,
-            "organization_id": str(known.get("organization_id") or "") if known else "",
-            "fetched_at": max(known_checked_at, denial_checked_at),
-        }
-        denied.update(_trial_facts(known) if known else _unknown_trial_facts())
-        _refresh_entitlement_in_background(denied)
-        return _resolved_entitlement(denied, source="authoritative_denial")
+        pending = _pending_denial_entitlement()
+        if pending is not None:
+            return pending
     session = _session_entitlement()
     if session:
         _refresh_entitlement_in_background(session)
