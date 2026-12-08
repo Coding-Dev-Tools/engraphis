@@ -19,6 +19,14 @@ All notable changes to Engraphis are documented here. Format loosely follows
   the old credential's plan or denial against the new session, and a connect that fails after the
   token was redeemed says the token was used rather than inviting a retry.
 
+- Add `engraphis-audit` (also `engraphis audit`): a 60-second offline, isolated in-memory check of
+  supersession, scope isolation and grounded abstention. Optional `--repo PATH` reports whether a
+  usable recent commit subject exists without returning its text; git is resolved from absolute
+  `PATH` entries only.
+- Add copy-paste MCP client recipes for Claude Code, Codex, Cursor, Cline, Zed and Windsurf under
+  `docs/recipes/`.
+- Add `server.json` for MCP Registry publication.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.
