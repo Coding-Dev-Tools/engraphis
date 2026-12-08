@@ -5,6 +5,58 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Connect an installation to Engraphis Cloud from the dashboard: **Connect with token** (Manage →
+  Plans & billing, and the Engraphis Cloud preferences card) redeems a pasted device connect token
+  through `POST /api/cloud/connect` (loopback-only unless `ENGRAPHIS_API_TOKEN` is set, then
+  token-authenticated), warns before replacing any configured
+  session, and runs one exchange at a time. Tokens are never read from a URL; a token-shaped
+  fragment or query value is only scrubbed from the address bar.
+- Add `POST /api/license/refresh`, a forced, deadline-bounded entitlement re-check that honours the
+  background refresh's in-flight slot, failure backoff and kill switch and dials at most once per
+  30 seconds per process. The dashboard calls it on focus while hosted access is not live, so a
+  trial started in the account portal unlocks without waiting for the 15-minute refresh.
+- A refresh that overlaps an in-dashboard connect now discards its answer instead of recording
+  the old credential's plan or denial against the new session, and a connect that fails after the
+  token was redeemed says the token was used rather than inviting a retry.
+
+- Add `engraphis-audit` (also `engraphis audit`): a 60-second offline, isolated in-memory check of
+  supersession, scope isolation and grounded abstention. Optional `--repo PATH` reports whether a
+  usable recent commit subject exists without returning its text; git is resolved from absolute
+  `PATH` entries only.
+- Add copy-paste MCP client recipes for Claude Code, Codex, Cursor, Cline, Zed and Windsurf under
+  `docs/recipes/`.
+- Add `server.json` for MCP Registry publication.
+
+- Add `engraphis hooks` (also `engraphis-hooks`): a bounded session-start briefing of approved,
+  prompt-eligible memories and an offline passive capture hook for Claude Code, Cursor, and
+  Command Code. Captured candidates are secret-checked (including text hidden with invisible
+  Unicode format characters), deduplicated against active and retired memories in the same
+  scope, and staged as `source="passive-hook"` pending review.
+- `engraphis hooks install --client claude|cursor|commandcode` writes each host's documented form:
+  Claude Code exec form with an async `Stop` capture, Cursor's PowerShell call operator on
+  Windows, and a quoting-free Command Code command that runs in cmd.exe, PowerShell, Git Bash and
+  sh. Entries are matched by command signature, so unrelated hooks survive install, reinstall,
+  and `--uninstall`; each change first writes a timestamped `.bak-engraphis-*` backup. Cursor
+  defaults to `~/.cursor/hooks.json` (`--project` for `./.cursor/hooks.json`), and
+  `CLAUDE_CONFIG_DIR` and `COMMANDCODE_SETTINGS_PATH` are honored. Uninstall the hooks before
+  uninstalling the package.
+- Installed hooks run in a fail-open `--hook-mode`: always exit 0, ignore stale arguments, never
+  download models, cap lock waits at 500 ms, skip model loading when a turn repeats stored facts,
+  and stop at an internal 8-second deadline.
+
+- Choose the local sentence-transformers device with `ENGRAPHIS_EMBED_DEVICE` or the `embed_device` factory argument.
+
+- Fix auto-timestamped supersessions, corrections, promotions, merges and closures on coarse wall clocks (Windows ~15.6 ms ticks): wait a bounded time for the next tick instead of persisting or rejecting an empty validity interval.
+
+- Add hosted Team delta sync to `engraphis-sync --team` (also `python -m scripts.sync --team`):
+  incremental pull of approved Team memories and durable tombstones, and `--propose` /
+  `--propose-source` to queue local memories for Team review. Requires a Team server with delta
+  sync. Pulled memories keep the server's `normal`/`sensitive` label and `team-review`
+  provenance; `--repo` pulls also bring workspace-wide memories; a refused proposal batch is
+  bisected so one bad memory is skipped without blocking the rest. Credentials come from
+  `ENGRAPHIS_TEAM_URL`, `ENGRAPHIS_TEAM_TOKEN` + `ENGRAPHIS_TEAM_TOKEN_ORIGIN`, or by default the
+  connected cloud session (refreshed once on HTTP 401). See `docs/SYNC.md`.
+
 - **Release order:** deploy engraphis-cloud#170 before releasing this client. Older servers
   reject the `fast` profile and JSON `response_format` (the client retries once with `auto` and
   plain JSON, then remembers per process; rejected requests spend no allowance) and send neither
@@ -33,7 +85,7 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.
 
-- Automatically activate included Engraphis Cloud OpenRouter AI LLM enhancements (up to 100 calls
+- Automatically activate included Engraphis Cloud managed AI LLM enhancements (up to 100 calls
   per person per day) and managed Jev advisory decisions (up to 250 calls per person per day) as
   soon as a paid or trial Pro/Team Cloud session is connected, with zero manual `.env` edits or
   personal API keys.

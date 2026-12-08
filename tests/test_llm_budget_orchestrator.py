@@ -59,7 +59,7 @@ def _wire_managed_session(monkeypatch):
     monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: "https://api.engraphis.com")
     monkeypatch.setattr(cloud_session, "saved_entitlement", lambda: {"plan": "pro", "status": "active", "cloud_access_active": True})
     monkeypatch.setattr(hosted_client, "validate_cloud_base_url", lambda url: url)
-    def access(_ws, require_compute=False, deadline=None, _bind_scope=None):
+    def access(_ws, require_compute=False, deadline=None, _bind_scope=None, billing_denial_binding=None):
         url, identity_org, identity = managed_allowance_tracker().scope()
         if _bind_scope:
             _bind_scope(url, {"organization_id": identity_org, "credential_fingerprint": identity})
@@ -904,6 +904,44 @@ def test_cache_rejects_unauthenticated_bypass_and_isolates_scope(monkeypatch):
     with LLMClient(provider="managed", api_key="", profile="fast") as c_m3:
         monkeypatch.setattr(c_m3._http, "post", make_post("M3"))
         assert c_m3.chat([{"role": "user", "content": "hi"}], use_cache=True) == '{"v":"M3"}'
+
+
+@pytest.mark.parametrize("live_status", [200, 402])
+def test_stale_managed_entitlement_rechecks_a_cached_chat(monkeypatch, live_status):
+    from engraphis import cloud_session
+
+    _wire_managed_session(monkeypatch)
+    monkeypatch.setattr(cloud_session, "_load", lambda: {})
+    calls = []
+    denials = []
+    responses = iter([200, live_status])
+
+    def post(url, **kwargs):
+        status = next(responses)
+        calls.append(status)
+        if status == 402:
+            return _json_resp(status, {"detail": "payment required"}, url=url)
+        return _ok(url, 80, content=f"response {len(calls)}")
+
+    monkeypatch.setattr(cloud_session, "record_billing_denial", lambda *, binding: denials.append(binding))
+    messages = [{"role": "user", "content": "same cached request"}]
+    with LLMClient(provider="managed", api_key="") as client:
+        monkeypatch.setattr(client._http, "post", post)
+        assert client.chat(messages, use_cache=True) == "response 1"
+        assert client.chat(messages, use_cache=True) == "response 1"
+        assert calls == [200]
+
+        monkeypatch.setattr(cloud_session, "saved_entitlement", lambda: {"cloud_access_active": False})
+        if live_status == 402:
+            with pytest.raises(_LLMProviderError) as denied:
+                client.chat(messages, use_cache=True)
+            assert denied.value.status == 402
+            assert len(denials) == 1
+            assert isinstance(denials[0], cloud_session.BillingDenialBinding)
+        else:
+            assert client.chat(messages, use_cache=True) == "response 2"
+            assert denials == []
+        assert calls == [200, live_status]
 
 
 def test_allowance_tracker_session_scope_windows_and_py39_iso():

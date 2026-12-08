@@ -17,7 +17,7 @@ import os
 import re
 import secrets
 import threading
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 import weakref
 
@@ -35,6 +35,9 @@ from engraphis.llm.budget import (
     managed_session_scope as _managed_session_scope,
     ManagedScope,
 )
+
+if TYPE_CHECKING:
+    from engraphis.cloud_session import BillingDenialBinding
 
 logger = logging.getLogger("engraphis.llm")
 _CACHE_SCOPE_SALT = secrets.token_bytes(16)
@@ -102,14 +105,28 @@ _MANAGED_CLOUD_PLANS = frozenset({"pro", "team"})
 _MANAGED_ACTIVE_STATUSES = frozenset({"active", "trialing"})
 
 
+def managed_cloud_session_configured() -> bool:
+    """Return True when a credential-bound Cloud session is configured.
+
+    Used for explicit ``provider="managed"`` requests so env-only Cloud
+    bootstrap and post-upgrade recovery can contact the control plane and
+    refresh a stale or empty local entitlement cache.
+    """
+    try:
+        from engraphis import cloud_session
+        return bool(
+            cloud_session.configured(require_compute=False)
+            and cloud_session.credential_bound_control_url()
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def managed_cloud_llm_available() -> bool:
     """Return True only when an active paid or trial Pro/Team Cloud session is verified."""
     try:
         from engraphis import cloud_session
-        if not (
-            cloud_session.configured(require_compute=False)
-            and cloud_session.credential_bound_control_url()
-        ):
+        if not managed_cloud_session_configured():
             return False
         saved = cloud_session.saved_entitlement()
         if not isinstance(saved, dict) or not saved:
@@ -524,14 +541,15 @@ def _resolve_managed_model(model: Optional[str] = None) -> str:
 
 def _managed_auth(
     timeout: Optional[float] = None, *, expected_scope: Optional[ManagedScope] = None,
+    billing_denial_binding: Optional[BillingDenialBinding] = None,
 ) -> tuple[str, str]:
     """Resolve a live rotating Cloud session token and the credential-bound LLM base URL."""
     import time as _time
 
     from engraphis import cloud_session
-    from engraphis.hosted_client import validate_cloud_base_url
+    from engraphis.hosted_client import CloudUrlUnresolved, validate_cloud_base_url
 
-    if not managed_cloud_llm_available():
+    if not managed_cloud_session_configured():
         raise ValueError(
             "No LLM API key or connected Engraphis Cloud session configured. "
             "Connect a Pro or Team account with engraphis-connect or set ENGRAPHIS_LLM_API_KEY."
@@ -548,10 +566,13 @@ def _managed_auth(
         before = validate_cloud_base_url(cloud_session.credential_bound_control_url())
         token, _organization, _compute = cloud_session.access_for_workspace(
             None, require_compute=False, deadline=deadline, _bind_scope=bind_scope,
+            billing_denial_binding=billing_denial_binding,
         )
         control = validate_cloud_base_url(cloud_session.credential_bound_control_url())
     except TimeoutError:
         raise
+    except (CloudUrlUnresolved, OSError):
+        raise _LLMProviderError(unreachable=True) from None
     except Exception as exc:  # noqa: BLE001
         status = getattr(exc, "status", None)
         raise _LLMProviderError(
@@ -682,7 +703,11 @@ class LLMClient:
         profile: Optional[str] = None,
         default_priority: str = "interactive",
     ) -> None:
-        raw_provider = (provider or settings.llm_provider or "openai").lower()
+        raw_provider = (
+            (provider or "").strip()
+            or (settings.llm_provider or "").strip()
+            or "openai"
+        ).lower()
         raw_key = api_key if api_key is not None else settings.llm_api_key
         raw_base_url = base_url if base_url is not None else settings.llm_base_url
         if (
@@ -722,8 +747,10 @@ class LLMClient:
 
     @property
     def has_credentials(self) -> bool:
-        """Return True when a static API key or active managed Cloud session is available."""
-        return bool(self.api_key) or (self.provider == "managed" and managed_cloud_llm_available())
+        """Return True when a static API key or configured managed Cloud session is available."""
+        return bool(self.api_key) or (
+            self.provider == "managed" and managed_cloud_session_configured()
+        )
 
     def close(self) -> None:
         if self._shared_managed:
@@ -736,7 +763,7 @@ class LLMClient:
     def _ensure_credentials(self) -> None:
         """Validate credentials/session before cache lookup or network dispatch."""
         if self.provider == "managed":
-            if not managed_cloud_llm_available():
+            if not managed_cloud_session_configured():
                 raise ValueError(
                     "No LLM API key or connected Engraphis Cloud session configured. "
                     "Connect a Pro or Team account with engraphis-connect or set ENGRAPHIS_LLM_API_KEY."
@@ -771,6 +798,8 @@ class LLMClient:
         if self.provider == "managed":
             llm_result_cache().sync_scope(scope)
         key = LLMResultCache.make_key(op_kind, self.provider, model_profile, payload, scope=scope)
+        if self.provider == "managed" and not managed_cloud_llm_available():
+            return scope, key, False, None
         hit, cached = llm_result_cache().get(key)
         return scope, key, hit, cached
 
@@ -806,9 +835,10 @@ class LLMClient:
 
     def _resolve_managed_auth(
         self, timeout: Optional[float] = None, *, expected_scope: Optional[ManagedScope] = None,
+        billing_denial_binding: Optional[BillingDenialBinding] = None,
     ) -> tuple[str, str]:
         """Resolve a live rotating Cloud session token and credential-bound control URL."""
-        return _managed_auth(timeout, expected_scope=expected_scope)
+        return _managed_auth(timeout, expected_scope=expected_scope, billing_denial_binding=billing_denial_binding)
 
     def chat(
         self,
@@ -856,20 +886,31 @@ class LLMClient:
             allowed, reason = managed_admission(effective_priority, timeout=timeout, http=self._http)
             if not allowed:
                 raise _LLMProviderError(status=429, message=_MANAGED_HEADROOM_MESSAGE if reason == "headroom_reserved_for_interactive" else _MANAGED_EXHAUSTED_MESSAGE)
-            managed_key, managed_url = self._resolve_managed_auth(
-                timeout=timeout, expected_scope=request_scope,
-            )
-            if tracker.scope() != request_scope:
-                raise _LLMProviderError(status=401)
-            compat_kwargs: dict[str, Any] = {
-                "api_key_override": managed_key, "base_url_override": managed_url,
-                "allowance_scope": request_scope,
-            }
-            if response_format is not None:
-                compat_kwargs["response_format"] = response_format
-            if effective_profile is not None:
-                compat_kwargs["profile"] = effective_profile
-            result = self._chat_openai_compat(messages, system, temperature, max_tokens, timeout, **compat_kwargs)
+            from engraphis import cloud_session
+
+            binding = cloud_session.BillingDenialBinding()
+            try:
+                managed_key, managed_url = self._resolve_managed_auth(
+                    timeout=timeout, expected_scope=request_scope, billing_denial_binding=binding,
+                )
+                if tracker.scope() != request_scope:
+                    raise _LLMProviderError(status=401)
+                compat_kwargs: dict[str, Any] = {
+                    "api_key_override": managed_key, "base_url_override": managed_url,
+                    "allowance_scope": request_scope,
+                }
+                if response_format is not None:
+                    compat_kwargs["response_format"] = response_format
+                if effective_profile is not None:
+                    compat_kwargs["profile"] = effective_profile
+                result = self._chat_openai_compat(messages, system, temperature, max_tokens, timeout, **compat_kwargs)
+            except _LLMProviderError as exc:
+                if exc.status == 402:
+                    try:
+                        cloud_session.record_billing_denial(binding=binding)
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise
         elif self.provider == "anthropic":
             result = self._chat_anthropic(messages, system, temperature, max_tokens, timeout)
         elif self.provider == "google":
@@ -1010,9 +1051,13 @@ class LLMClient:
             # Reasoning models spend the completion budget on hidden reasoning
             # tokens before any visible content; a tiny cap can return an empty
             # reply and read as a false negative.
+            # Keep the short probe deadline scoped to managed Cloud refreshes so
+            # cold local/custom endpoints (e.g. Ollama) retain the client default
+            # timeout and normal transient-error retries.
+            probe_timeout = 15.0 if self.provider == "managed" else None
             reply = self.chat(
                 [{"role": "user", "content": "Reply with the single word: ok"}],
-                temperature=0.0, max_tokens=1024,
+                temperature=0.0, max_tokens=1024, timeout=probe_timeout,
             )
             return {"ok": True, "reply": (reply or "").strip()[:200],
                     "error": "", "provider": self.provider, "model": self.model}

@@ -152,6 +152,17 @@ the current owner approval before both repair writes, using the peeled release t
 commit and never the commit of the repair workflow's `main` checkout. Repair keeps
 those artifact and evidence checks whether or not signed qualification is on.
 
+## MCP Registry publication
+
+Publish `server.json` to the MCP Registry (`mcp-publisher publish`) only after the PyPI
+release whose README contains the `mcp-name:` marker is live; registry validation fetches
+that README from PyPI and fails against an older release. Keep the `server.json` version in
+lockstep with the package version (`tests/test_packaging.py` enforces this).
+
+After the first release that ships `engraphis-audit`, remove the temporary "new in the next
+release" notes and the pinned `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@ea21447c67c405339d2766d3a2875997fcb2eda7`
+preview command from `README.md` and `docs/recipes/*.md`.
+
 ## Public installed evidence
 
 New release evidence requires all six installed surface cells: MCP and dashboard

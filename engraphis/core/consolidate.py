@@ -35,9 +35,11 @@ from engraphis.core import scoring
 from engraphis.core.interfaces import MemoryRecord, MemoryType, Scope, SearchFilter
 from engraphis.core.poisoning import (
     REVIEW_PENDING,
+    effective_source_sensitivity,
     llm_consolidation_kind,
     pending_llm_consolidation_envelope,
     prompt_eligible,
+    remote_processing_allowed,
 )
 from engraphis.core.textutil import estimate_tokens, jaccard, tokenize
 
@@ -719,7 +721,8 @@ def _derived_safety_is_current(
 
     current_sensitivity = derived.sensitivity or "normal"
     expected_sensitivity = max(
-        [current_sensitivity] + [(source.sensitivity or "normal") for source in sources],
+        [effective_source_sensitivity(record.sensitivity, record.metadata)
+         for record in (derived, *sources)],
         key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
     )
     if current_sensitivity != expected_sensitivity:
@@ -1328,7 +1331,8 @@ def _inherit_safety(engine, memory_id: str, sources: list[MemoryRecord]) -> tupl
     if record is None:                          # defensive: nothing to patch
         return "normal", True
     sensitivity = max(
-        [record.sensitivity or "normal"] + [(m.sensitivity or "normal") for m in sources],
+        [effective_source_sensitivity(item.sensitivity, item.metadata)
+         for item in (record, *sources)],
         key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
     )
     provenance = dict(record.provenance or {})
@@ -1593,7 +1597,9 @@ def _structured_prompt(cluster: list[MemoryRecord],
 def _structured_cluster_facts(cluster: list[MemoryRecord], *, llm: Any,
                               subject_hint: str) -> Optional[list[dict]]:
     """LLM + Pydantic validation path. ``None`` means deterministic fallback."""
-    if llm is None:
+    if llm is None or not all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in cluster
+    ):
         return None
     schema = _structured_output_schema()
     if not schema:
@@ -1720,7 +1726,9 @@ def _build_digest_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in cluster
+    ):
         prompt, prompt_info = _bounded_prose_prompt(cluster)
         summary = _llm_summary(llm, _DIGEST_SYSTEM_PROMPT, prompt)
         if summary:
@@ -2017,7 +2025,9 @@ def _build_profile_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in sources
+    ):
         prompt, prompt_info = _bounded_prose_prompt(
             sources, prefix=f"Subject: {_clean(name, 200)}",
         )
