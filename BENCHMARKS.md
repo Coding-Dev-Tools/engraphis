@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-pr351-managed-llm-20261205.json`](docs/benchmark-evidence/offline-fixtures-pr351-managed-llm-20261205.json) artifact. Its
+[`offline-fixtures-pr351-bound-denials-20261208.json`](docs/benchmark-evidence/offline-fixtures-pr351-bound-denials-20261208.json) artifact. Its
 SHA-256 is
-`6d1d94c9248484a7092e5ac00d01fde17788629fcd4008c5c4000dfd560b9a8b`, also recorded in the
+`e4938da735aefcb6062b9f5c423d0273065489f67b361773ecf26cf634454953`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`ae4a7517ce13b28942690c63a3ab00726101db771776e97e6c4d816563603fa6`. The artifact defines
+`cc0eab9fe4b9123cd76af6e6179745ff4de9e2b82a29439b7a7e5ed30268b6cc`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -126,7 +126,7 @@ producer manifest. The evidence does not qualify browser behavior, hosted servic
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr351-managed-llm-20261205.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr351-bound-denials-20261208.json
 ```
 
 The earlier release-review predecessors,
@@ -199,13 +199,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr351-managed-llm-20261205.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr351-bound-denials-20261208.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr351-managed-llm-20261205.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr351-bound-denials-20261208.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).

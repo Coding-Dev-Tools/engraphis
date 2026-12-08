@@ -13,7 +13,7 @@ import math
 import os
 import re
 import threading
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 try:
@@ -22,6 +22,9 @@ except ImportError:  # pragma: no cover - core-floor (numpy-only) installs
     httpx = None  # type: ignore[assignment]
 
 from engraphis.config import settings
+
+if TYPE_CHECKING:
+    from engraphis.cloud_session import BillingDenialBinding
 
 logger = logging.getLogger("engraphis.llm")
 
@@ -293,7 +296,10 @@ class LLMClient:
 
     # ── Public API ──────────────────────────────────────────────────────────
 
-    def _resolve_managed_auth(self, timeout: Optional[float] = None) -> tuple[str, str]:
+    def _resolve_managed_auth(
+        self, timeout: Optional[float] = None, *,
+        billing_denial_binding: Optional[BillingDenialBinding] = None,
+    ) -> tuple[str, str]:
         """Resolve a live rotating Cloud session token and credential-bound control URL."""
         import time as _time
 
@@ -310,7 +316,8 @@ class LLMClient:
         try:
             before = validate_cloud_base_url(cloud_session.credential_bound_control_url())
             token, _organization, _compute = cloud_session.access_for_workspace(
-                None, require_compute=False, deadline=deadline
+                None, require_compute=False, deadline=deadline,
+                billing_denial_binding=billing_denial_binding,
             )
             control = validate_cloud_base_url(cloud_session.credential_bound_control_url())
         except TimeoutError:
@@ -319,11 +326,6 @@ class LLMClient:
             raise _LLMProviderError(unreachable=True) from None
         except Exception as exc:  # noqa: BLE001
             status = getattr(exc, "status", None)
-            if status == 402:
-                try:
-                    cloud_session.record_billing_denial()
-                except Exception:  # noqa: BLE001
-                    pass
             raise _LLMProviderError(
                 status=status if isinstance(status, int) and 400 <= status <= 599 else 401
             ) from None
@@ -342,8 +344,13 @@ class LLMClient:
     ) -> str:
         """Send a chat request and return the assistant's text reply."""
         if self.provider == "managed":
-            managed_key, managed_url = self._resolve_managed_auth(timeout=timeout)
+            from engraphis import cloud_session
+
+            binding = cloud_session.BillingDenialBinding()
             try:
+                managed_key, managed_url = self._resolve_managed_auth(
+                    timeout=timeout, billing_denial_binding=binding,
+                )
                 return self._chat_openai_compat(
                     messages,
                     system,
@@ -356,8 +363,7 @@ class LLMClient:
             except _LLMProviderError as exc:
                 if exc.status == 402:
                     try:
-                        from engraphis import cloud_session
-                        cloud_session.record_billing_denial()
+                        cloud_session.record_billing_denial(binding=binding)
                     except Exception:  # noqa: BLE001
                         pass
                 raise

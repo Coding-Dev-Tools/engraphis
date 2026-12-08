@@ -376,7 +376,7 @@ def test_managed_llm_client_authenticates_with_rotating_cloud_session(monkeypatc
     monkeypatch.setattr(
         cloud_session,
         "access_for_workspace",
-        lambda ws, require_compute=False, deadline=None: (
+        lambda ws, require_compute=False, deadline=None, billing_denial_binding=None: (
             "rotating-cloud-token",
             "org_pro",
             None,
@@ -577,7 +577,7 @@ def test_managed_provider_never_sends_byok_api_key_to_cloud(monkeypatch):
 
     captured: dict = {}
 
-    def _fake_managed_auth(self, timeout=None):
+    def _fake_managed_auth(self, timeout=None, *, billing_denial_binding=None):
         return ("cloud-rotating-token", "https://api.engraphis.com/v1/llm")
 
     def _fake_compat(
@@ -752,7 +752,7 @@ def test_explicit_managed_provider_recovers_from_stale_or_empty_entitlement_cach
 
     calls: list[bool] = []
 
-    def _fake_access(workspace, *, require_compute=True, deadline=None):
+    def _fake_access(workspace, *, require_compute=True, deadline=None, billing_denial_binding=None):
         calls.append(require_compute)
         return ("fresh-cloud-token", "org_1", "")
 
@@ -873,7 +873,7 @@ def test_dashboard_http_routes_recover_or_deny_explicit_managed_provider_on_stal
         monkeypatch.setattr(
             cloud_session,
             "record_billing_denial",
-            lambda: (denial_recorded.append(True) or True),
+            lambda *, binding: (denial_recorded.append(True) or True),
         )
 
         # 1. Status reflects configured managed provider without auto-enabling extraction or claiming custom URL.
@@ -1043,7 +1043,7 @@ def test_managed_auth_classifies_offline_timeout_401_and_persists_chat_402_denia
 
     # 3. 401 refresh failure maps to status=401 without recording billing denial.
     denials: list[bool] = []
-    monkeypatch.setattr(cloud_session, "record_billing_denial", lambda: (denials.append(True) or True))
+    monkeypatch.setattr(cloud_session, "record_billing_denial", lambda *, binding: (denials.append(True) or True))
 
     class _Unauthorized401(RuntimeError):
         status = 401
