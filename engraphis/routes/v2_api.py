@@ -4830,6 +4830,7 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
     from engraphis import cloud_session
     from engraphis.hosted_client import CloudUrlUnresolved, validate_cloud_base_url
 
+    deadline = time.monotonic() + _CLOUD_ALLOWANCES_TIMEOUT_SECONDS
     response.headers["Cache-Control"] = "no-store"
     included = _entitlements.included_services()
     llm_limit = int((included.get("managed_llm") or {}).get("calls_per_person_per_day") or 100)
@@ -4868,7 +4869,11 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
     if not refresh and (cached := _read_cached_cloud_allowances(cache_key)) is not None:
         return cached
 
-    with _cloud_allowances_inflight_lock(cache_key):
+    inflight = _cloud_allowances_inflight_lock(cache_key)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not inflight.acquire(timeout=remaining):
+        return _fallback(True, "unavailable")
+    try:
         before_key = _cloud_allowances_cache_key(plan, access_state)
         if before_key != cache_key:
             return _fallback(True, "unavailable")
@@ -4880,7 +4885,6 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
         with _CLOUD_ALLOWANCES_LOCK:
             before_gen = _CLOUD_ALLOWANCES_CACHE_GENERATION
 
-        deadline = time.monotonic() + _CLOUD_ALLOWANCES_TIMEOUT_SECONDS
         checked_at = time.time()
         before, before_err = _validated_control()
         if not before:
@@ -4899,9 +4903,12 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                 # this route. Distinguish its own retirement from an account switch.
                 if exc_status not in (401, 403) or binding.retired_family_fingerprint != before_fp:
                     return _fallback(True, "unavailable", checked_at)
-                with cloud_session.entitlement_settlement(binding) as current:
-                    if current is None:
-                        return _fallback(True, "unavailable", checked_at)
+                try:
+                    with cloud_session.entitlement_settlement(binding, deadline=deadline) as current:
+                        if current is None:
+                            return _fallback(True, "unavailable", checked_at)
+                except (cloud_session.CloudSessionError, OSError):
+                    return _fallback(True, "unavailable", checked_at)
             if exc_status in (401, 402, 403):
                 with _CLOUD_ALLOWANCES_LOCK:
                     _CLOUD_ALLOWANCES_CACHE.pop(before_key, None)
@@ -4969,6 +4976,8 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                         "payload": json.loads(json.dumps(payload)),
                     }
         return payload
+    finally:
+        inflight.release()
 
 
 @router.post("/license/refresh")

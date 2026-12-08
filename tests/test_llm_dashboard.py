@@ -1618,3 +1618,59 @@ def test_allowance_refresh_reports_current_credential_denial_without_revoking_pl
     assert response.json()["llm"]["status"] == expected_status
     assert response.json()["jev"]["status"] == expected_status
     assert cloud_session.saved_entitlement()["cloud_access_active"] is True
+
+
+def test_allowance_refresh_waits_only_within_its_quota_budget(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    client, _, api = _setup_connected_allowances(monkeypatch, tmp_path)
+    busy = Lock()
+    monkeypatch.setattr(api, "_cloud_allowances_inflight_lock", lambda _key: busy)
+    monkeypatch.setattr(api, "_CLOUD_ALLOWANCES_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(api, "_fetch_cloud_usage_json", lambda *args: (None, "offline"))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        busy.acquire()
+        try:
+            request = pool.submit(client.get, "/api/v2/cloud/allowances?refresh=true")
+            response = request.result(timeout=2)
+            assert busy.locked()
+        finally:
+            busy.release()
+    assert response.status_code == 200
+    body = response.json()
+    assert body["llm"]["status"] == body["jev"]["status"] == "unavailable"
+    assert body["llm"]["remaining"] is None and body["jev"]["remaining"] is None
+
+
+@pytest.mark.parametrize("failure", ["timeout", "unsafe"])
+def test_allowance_retirement_lock_failure_preserves_plan_and_budget(monkeypatch, tmp_path, failure):
+    from contextlib import contextmanager
+
+    client, session, api = _setup_connected_allowances(monkeypatch, tmp_path)
+    fingerprints = iter(["person-a", "person-a", ""])
+    monkeypatch.setattr(api, "_cloud_allowances_session_fingerprint", lambda: next(fingerprints))
+    deadlines = []
+
+    def retired(*args, deadline, billing_denial_binding, **kwargs):
+        deadlines.append(deadline)
+        billing_denial_binding.retired_family_fingerprint = "person-a"
+        raise session.CloudSessionError("revoked", status=401)
+
+    @contextmanager
+    def unavailable(binding, *, deadline=None):
+        deadlines.append(deadline)
+        if failure == "unsafe":
+            raise session.CloudSessionError("unavailable", status=409)
+        if failure == "timeout":
+            raise TimeoutError("deadline reached")
+        yield
+
+    monkeypatch.setattr(session, "access_for_workspace", retired)
+    monkeypatch.setattr(session, "entitlement_settlement", unavailable)
+    response = client.get("/api/v2/cloud/allowances?refresh=true")
+    assert len(deadlines) == 2 and deadlines[0] is not None and deadlines[1] == deadlines[0]
+    assert response.status_code == 200
+    body = response.json()
+    assert body["llm"]["status"] == body["jev"]["status"] == "unavailable"
+    assert body["access_state"] == "active"
