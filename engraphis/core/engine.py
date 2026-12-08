@@ -83,6 +83,7 @@ from engraphis.core.store import (
     Store,
     _is_memory_database_path,
     memory_matches_filter,
+    next_wall_ts_after,
     now_ts,
 )
 from engraphis.core.textutil import estimate_tokens, jaccard, tokenize
@@ -639,6 +640,7 @@ class MemoryEngine:
         *,
         embed_model: Optional[str] = None,
         embed_revision: Optional[str] = None,
+        embed_device: Optional[str] = None,
         require_immutable_models: Optional[bool] = None,
         embed_dim: int = 384,
         vector_backend: str = "numpy",
@@ -667,6 +669,7 @@ class MemoryEngine:
             db_path=db_path,
             embed_model=embed_model,
             embed_revision=embed_revision,
+            embed_device=embed_device,
             require_immutable_models=require_immutable_models,
             embed_dim=embed_dim,
             vector_backend=vector_backend,
@@ -1353,6 +1356,7 @@ class MemoryEngine:
                     target = index_repair_identity(self.index, self.store)
                     if target is not None:
                         self.store.register_vector_index(target)
+                    batch_wait_remaining = 0.5
                     for index_i, item in enumerate(prepared):
                         # Vector-search candidates are already filtered to the
                         # resolving fact's memory type; siblings must obey the same
@@ -1363,6 +1367,7 @@ class MemoryEngine:
                             for sibling_i, rec in resolved
                             if rec.mtype == item["mtype"]
                         ]
+                        wall_wait_sink: list = []
                         result = self._resolve_and_store(
                             item["content"], text=item["text"], vec=item["vec"],
                             workspace_id=workspace_id, repo_id=repo_id,
@@ -1381,6 +1386,12 @@ class MemoryEngine:
                             # every canonical and derived row together.
                             defer_external_index=external_index,
                             extra_neighbors=extra_neighbors,
+                            _max_wall_wait_s=min(0.05, max(0.0, batch_wait_remaining)),
+                            _wall_wait_sink=wall_wait_sink,
+                        )
+                        # Charge only the time actually spent waiting for a clock tick.
+                        batch_wait_remaining = max(
+                            0.0, batch_wait_remaining - sum(wall_wait_sink)
                         )
                         results.append(result)
                         mid = result.get("id")
@@ -1527,7 +1538,9 @@ class MemoryEngine:
                            transactional_finalizer: Optional[Callable[[str], None]] = None,
                            defer_external_index: bool = False,
                            skip_optional_processors: bool = False,
-                           extra_neighbors: Optional[list] = None) -> dict:
+                           extra_neighbors: Optional[list] = None,
+                           _max_wall_wait_s: float = 0.05,
+                           _wall_wait_sink: Optional[list] = None) -> dict:
         """The resolve→insert body of ``remember_with_resolution``. The caller holds
         ``self._write_lock`` for the whole call (atomicity of the resolve decision).
 
@@ -1719,18 +1732,38 @@ class MemoryEngine:
             embedding=None if poisoning.quarantined else vec,
         )
         invalidating = decision is not None and decision.op == ResolutionOp.INVALIDATE
+        target_id: Optional[str] = None
+        if decision is not None and decision.op == ResolutionOp.INVALIDATE:
+            target_id = _required_resolution_target(decision)
         predecessor: Optional[MemoryRecord] = None
+        if (
+            invalidating
+            and not poisoning.quarantined
+            and valid_from is None
+            and target_id is not None
+        ):
+            predecessor = self.store.get_memory(target_id)
+            if predecessor is not None and predecessor.valid_from is not None:
+                wait_started = time.monotonic()
+                ts = next_wall_ts_after(
+                    predecessor.valid_from, max_wait_s=_max_wall_wait_s
+                )
+                if _wall_wait_sink is not None:
+                    _wall_wait_sink.append(max(0.0, time.monotonic() - wait_started))
+                rec.valid_from = ts
+                rec.ingested_at = ts
+                rec.last_access = ts
         try:
             # A replacement and the predecessor interval it closes are one authoritative
             # state transition. Portable vector/FTS mirrors participate in the same
             # transaction; external vector-index and graph enrichments run only after it commits.
             mid = self.store.add_memory(rec, commit=not invalidating)
             if invalidating:
-                if decision is None:
+                if decision is None or target_id is None:
                     raise RuntimeError("invalidating write is missing its resolution")
-                target_id = _required_resolution_target(decision)
                 resolution_reason = decision.reason
-                predecessor = self.store.get_memory(target_id)
+                if predecessor is None:
+                    predecessor = self.store.get_memory(target_id)
                 # Both branches below close the predecessor at ``rec.valid_from``.
                 # Landing on the predecessor's own start instant would persist an
                 # empty validity interval, which the Store's persistence boundary
@@ -1745,7 +1778,7 @@ class MemoryEngine:
                     # successor without widening either historical interval.
                     self.store.conn.execute(
                         "UPDATE memories SET valid_to=?, valid_to_recorded_at=? WHERE id=?",
-                        (rec.valid_from, now_ts(), target_id),
+                        (rec.valid_from, rec.ingested_at or now_ts(), target_id),
                     )
                     self.store.invalidate_edges_for_memory(
                         target_id, at=rec.valid_from, commit=False
@@ -1758,11 +1791,13 @@ class MemoryEngine:
                         mid, at=predecessor_end,
                         reason="bounded by the recorded successor interval",
                         commit=False,
+                        _recorded_at=rec.ingested_at,
                     )
                 else:
                     self.store.close_validity(
                         target_id, at=rec.valid_from,
                         reason=resolution_reason, commit=False,
+                        _recorded_at=rec.ingested_at,
                     )
                 self.store.audit(
                     "resolver", "invalidate", target_id, resolution_reason,
@@ -3060,13 +3095,14 @@ class MemoryEngine:
     def recall_proactive(self, *, workspace_id: str, repo_id: Optional[str] = None,
                          k: int = 10, user_id: Optional[str] = None,
                          agent: Optional[str] = None,
-                         prompt_only: bool = False) -> dict:
+                         prompt_only: bool = False,
+                         scopes: Optional[list[Scope]] = None) -> dict:
         """"What should I know right now" with no explicit query — conscious/proactive
         recall: importance + recency + retention, no semantic arm,
         plus the repo's last-session handoff (open threads / summary) if there is one.
         """
         flt = SearchFilter(
-            workspace_id=workspace_id, repo_id=repo_id, include_ancestors=True,
+            workspace_id=workspace_id, repo_id=repo_id, include_ancestors=True, scopes=scopes,
         )
         now = now_ts()
         scored = []
@@ -3322,7 +3358,6 @@ class MemoryEngine:
                 new_content, exact_value, normalized_exact_type,
                 source_span=exact_value_span,
             )
-        effective_at = now_ts()
         final_title = old.title if title is None else title
         final_type = old.mtype if mtype is None else MemoryType(mtype)
         final_importance = old.importance if importance is None else importance
@@ -3364,6 +3399,15 @@ class MemoryEngine:
         replay = command.replay()
         if replay is not None:
             return correction_result(replay["id"])
+        if expected_version is not None and memory_version(old) != expected_version:
+            raise MemoryConflict("memory version is stale; refresh before editing",
+                                 code="version_conflict")
+        if not _governable_source(old, at=now_ts()):
+            raise MemoryConflict("only a current or quarantined memory can be corrected")
+        effective_at = (
+            next_wall_ts_after(old.valid_from) if old.valid_from is not None else now_ts()
+        )
+        _reject_empty_validity_interval(old, effective_at, action="correction")
 
         def validate_correction() -> Optional[dict]:
             replay = command.validate()
@@ -3403,19 +3447,21 @@ class MemoryEngine:
             self.store.advance_memory_modified_hlc(new_id, commit=False)
             self.store.conn.execute(
                 "UPDATE memories SET pinned=?, sensitivity=?, stability=?, access_count=?, "
-                "last_access=? WHERE id=?",
+                "last_access=?, ingested_at=? WHERE id=?",
                 (
                     int(old.pinned),
                     old.sensitivity or "normal",
                     old.stability,
                     old.access_count,
                     old.last_access,
+                    effective_at,
                     new_id,
                 ),
             )
             self.store.close_validity(
                 memory_id, at=effective_at, actor=actor,
                 reason=reason or "corrected",
+                _recorded_at=effective_at,
             )
             command.complete(new_id)
 
@@ -3642,7 +3688,6 @@ class MemoryEngine:
             raise ValueError("untrusted memory cannot be promoted: record is quarantined")
         if not provenance_is_approved(old.provenance):
             raise ValueError("untrusted memory cannot be promoted; create a fresh approved local memory")
-        now = now_ts()
 
         target_scope = Scope(target_scope)
         if target_scope == Scope.USER:
@@ -3678,6 +3723,10 @@ class MemoryEngine:
             source_session = self.store.get_session(str(old.session_id or ""))
             if source_session is None or source_session.get("status") != "active":
                 raise ValueError("cannot promote memory from a closed session")
+        if not _governable_source(old, at=now_ts()):
+            raise MemoryConflict("only a live memory can be promoted")
+        now = next_wall_ts_after(old.valid_from) if old.valid_from is not None else now_ts()
+        _reject_empty_validity_interval(old, now, action="promotion")
 
         metadata = dict(old.metadata)
         raw_promoted_from = metadata.get("promoted_from")
@@ -3777,6 +3826,9 @@ class MemoryEngine:
                     reason
                     or f"promoted from {old.scope.value} to {target_scope.value}"
                 ),
+                # A historical reader can learn of the source closure only once
+                # the wider-scope destination is visible on its knowledge timeline.
+                _recorded_at=max(now, promoted.ingested_at or now),
             )
             if not self.store.has_link(promoted_id, old.id, relation="promotes"):
                 self.store.add_link(
@@ -3835,7 +3887,6 @@ class MemoryEngine:
         ids: list[str] = []
         sources: list[MemoryRecord] = []
         seen: set[str] = set()
-        effective_at = now_ts()
         for raw_id in source_ids:
             memory_id = str(raw_id)
             if memory_id in seen:
@@ -4004,7 +4055,7 @@ class MemoryEngine:
             )
             if (
                 candidate is not None
-                and _governable_source(candidate, at=effective_at)
+                and _governable_source(candidate, at=now_ts())
                 and candidate.metadata.get("merge_key") == merge_key
                 and isinstance(supersedes, list)
                 and {str(source_id) for source_id in supersedes} == source_set
@@ -4019,6 +4070,19 @@ class MemoryEngine:
             ):
                 return merge_result(candidate.id)
 
+        check_now = now_ts()
+        for record in sources:
+            if not _governable_source(record, at=check_now):
+                raise MemoryConflict("only current or quarantined source memories can be merged")
+        source_starts = [
+            record.valid_from for record in sources if record.valid_from is not None
+        ]
+        effective_at = (
+            next_wall_ts_after(max(source_starts)) if source_starts else now_ts()
+        )
+        for record in sources:
+            _reject_empty_validity_interval(record, effective_at, action="merge")
+
         def validate_merge() -> Optional[dict]:
             replay = command.validate()
             if replay is not None:
@@ -4032,7 +4096,7 @@ class MemoryEngine:
             self.store.advance_memory_modified_hlc(merged_id, commit=False)
             self.store.conn.execute(
                 "UPDATE memories SET pinned=?, sensitivity=?, stability=?, "
-                "access_count=?, last_access=? WHERE id=?",
+                "access_count=?, last_access=?, ingested_at=? WHERE id=?",
                 (
                     int(pinned_any),
                     sensitivity,
@@ -4042,6 +4106,7 @@ class MemoryEngine:
                         (record.last_access or 0.0 for record in sources),
                         default=0.0,
                     ) or None,
+                    effective_at,
                     merged_id,
                 ),
             )
@@ -4049,6 +4114,7 @@ class MemoryEngine:
                 self.store.close_validity(
                     record.id, at=effective_at, actor=actor,
                     reason=reason or "merged into a combined memory",
+                    _recorded_at=effective_at,
                 )
                 self.store.add_link(
                     merged_id,

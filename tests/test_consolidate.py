@@ -431,6 +431,33 @@ def test_structured_consolidation_failure_falls_back_to_deterministic_digest():
     assert digest.metadata["provenance"]["source"] == "consolidation"
 
 
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("legacy_label", ["secret", "unrecognized", None])
+def test_restricted_source_keeps_both_consolidation_paths_local(structured, legacy_label):
+    class LocalOnly:
+        def chat(self, *args, **kwargs):
+            pytest.fail("a restricted cluster must use the local digest")
+
+        def extract_json(self, *args, **kwargs):
+            pytest.fail("a restricted cluster must skip structured extraction")
+
+    eng, wid, rid = _engine_with_repeats()
+    try:
+        source = next(m for m in eng.store.list_memories(SearchFilter(workspace_id=wid))
+                      if m.content.startswith("Build failed"))
+        metadata = {**source.metadata, "sensitivity": legacy_label}
+        eng.store.conn.execute("UPDATE memories SET metadata=? WHERE id=?",
+                               (json.dumps(metadata), source.id))
+        eng.store.conn.commit()
+        report = consolidate(eng, workspace_id=wid, repo_id=rid,
+                             structured=structured, llm=LocalOnly())
+        digest = eng.store.get_memory(report["digests_created"][0]["id"])
+        assert digest.sensitivity == "secret"
+        assert "Recurring pattern" in digest.content
+    finally:
+        eng.close()
+
+
 def test_structured_consolidation_bounds_prompt_sources_and_output_facts():
     pytest.importorskip("pydantic")
     module = importlib.import_module("engraphis.core.consolidate")
@@ -826,6 +853,27 @@ def test_llm_profile_summary_remains_pending_until_human_review():
         )
     }
     assert profile.id not in prompt_ids
+
+
+def test_secret_profile_stays_local_even_with_an_llm():
+    from engraphis.core.consolidate import consolidate_profiles
+
+    class ForbiddenProvider:
+        def chat(self, *args, **kwargs):
+            pytest.fail("secret profile source sent to a provider")
+
+    eng, wid, rid, name = _engine_with_entity_mentions()
+    try:
+        source = eng.store.list_memories(SearchFilter(workspace_id=wid, repo_id=rid))[0]
+        eng.store.conn.execute("UPDATE memories SET sensitivity='secret' WHERE id=?", (source.id,))
+        eng.store.conn.commit()
+        report = consolidate_profiles(eng, workspace_id=wid, repo_id=rid, llm=ForbiddenProvider())
+        profile = eng.store.get_memory(report["profiles_created"][0]["id"])
+        assert profile.title == f"Profile: {name}"
+        assert profile.sensitivity == "secret"
+        assert profile.provenance.get("derived_by_llm") is not True
+    finally:
+        eng.close()
 
 
 def test_profiles_batch_all_eligible_memories(monkeypatch):
@@ -1687,14 +1735,18 @@ def test_digest_resume_reapplies_source_safety_after_partial_write(monkeypatch):
     ).fetchone()[0] == 1
 
 
-def test_completed_digest_safety_is_repaired_after_source_tightening():
+@pytest.mark.parametrize("legacy", [False, True])
+def test_completed_digest_safety_is_repaired_after_source_tightening(legacy):
     eng, wid, rid = _engine_with_repeats()
     first = consolidate(eng, workspace_id=wid, repo_id=rid)
     digest_id = first["digests_created"][0]["id"]
     source_id = first["digests_created"][0]["consolidates"][0]
-    eng.store.conn.execute(
-        "UPDATE memories SET sensitivity='secret' WHERE id=?", (source_id,)
-    )
+    if legacy:
+        metadata = eng.store.get_memory(source_id).metadata
+        eng.store.conn.execute("UPDATE memories SET metadata=? WHERE id=?",
+                               (json.dumps({**metadata, "sensitivity": "secret"}), source_id))
+    else:
+        eng.store.conn.execute("UPDATE memories SET sensitivity='secret' WHERE id=?", (source_id,))
     eng.store.conn.commit()
 
     second = consolidate(eng, workspace_id=wid, repo_id=rid)

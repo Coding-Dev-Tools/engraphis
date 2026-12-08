@@ -20,6 +20,7 @@ from importlib import import_module
 
 #: verb -> "module:function", mirroring ``[project.scripts]`` with the prefix dropped.
 COMMANDS = {
+    "audit": "scripts.audit:main",
     "connect": "scripts.connect:main",
     "init": "scripts.init:main",
     "cli": "scripts.cli:main",
@@ -35,11 +36,13 @@ COMMANDS = {
     "import": "scripts.importer:main",
     "update": "scripts.update:main",
     "sync": "scripts.sync:main",
+    "hooks": "engraphis.hooks_cli:main",
 }
 
 _USAGE = """usage: engraphis <command> [options]
 
 commands:
+  audit          run a 60-second offline memory audit in an isolated SQLite DB
   connect        redeem the connect token from your account portal
   init           write owner-private config.env and print agent setup snippets
   cli            store and recall memories from the terminal
@@ -55,6 +58,7 @@ commands:
   import         import local Markdown, text, and document collections
   update         check for and install a newer Engraphis release
   sync           sync a workspace across devices, or show local sync state
+  hooks          install and run coding-agent SessionStart briefing and Stop capture hooks
 
 Run `engraphis <command> --help` for a command's options.
 Every command is also installed as `engraphis-<command>`."""
