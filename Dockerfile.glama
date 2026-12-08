@@ -25,12 +25,15 @@ COPY deploy ./deploy
 # enforce the patched filelock security floor matching the main Dockerfile.
 RUN pip install --upgrade pip "setuptools>=83" \
     && pip install --index-url https://download.pytorch.org/whl/cpu torch \
-    && pip install --upgrade "filelock>=4.2.1,<5" \
-    && pip install ".[mcp]" \
-    && rm -rf /root/.cache/pip
+    && pip install --upgrade ".[mcp]" "filelock>=4.2.1,<5" \
+    && rm -rf /root/.cache/pip \
+        /usr/local/lib/python3.15/site-packages/pip \
+        /usr/local/lib/python3.15/site-packages/pip-*.dist-info \
+    && rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.15
 
 RUN useradd --create-home --uid 10001 engraphis \
     && mkdir -p /home/engraphis/.engraphis /home/engraphis/.cache/huggingface \
+    && chmod 700 /home/engraphis/.engraphis \
     && chown -R engraphis:engraphis /home/engraphis
 
 USER engraphis
