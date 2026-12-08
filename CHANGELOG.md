@@ -27,6 +27,23 @@ All notable changes to Engraphis are documented here. Format loosely follows
   `docs/recipes/`.
 - Add `server.json` for MCP Registry publication.
 
+- Add `engraphis hooks` (also `engraphis-hooks`): a bounded session-start briefing of approved,
+  prompt-eligible memories and an offline passive capture hook for Claude Code, Cursor, and
+  Command Code. Captured candidates are secret-checked (including text hidden with invisible
+  Unicode format characters), deduplicated against active and retired memories in the same
+  scope, and staged as `source="passive-hook"` pending review.
+- `engraphis hooks install --client claude|cursor|commandcode` writes each host's documented form:
+  Claude Code exec form with an async `Stop` capture, Cursor's PowerShell call operator on
+  Windows, and a quoting-free Command Code command that runs in cmd.exe, PowerShell, Git Bash and
+  sh. Entries are matched by command signature, so unrelated hooks survive install, reinstall,
+  and `--uninstall`; each change first writes a timestamped `.bak-engraphis-*` backup. Cursor
+  defaults to `~/.cursor/hooks.json` (`--project` for `./.cursor/hooks.json`), and
+  `CLAUDE_CONFIG_DIR` and `COMMANDCODE_SETTINGS_PATH` are honored. Uninstall the hooks before
+  uninstalling the package.
+- Installed hooks run in a fail-open `--hook-mode`: always exit 0, ignore stale arguments, never
+  download models, cap lock waits at 500 ms, skip model loading when a turn repeats stored facts,
+  and stop at an internal 8-second deadline.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.

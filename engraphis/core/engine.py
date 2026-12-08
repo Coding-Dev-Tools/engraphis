@@ -3053,13 +3053,14 @@ class MemoryEngine:
     def recall_proactive(self, *, workspace_id: str, repo_id: Optional[str] = None,
                          k: int = 10, user_id: Optional[str] = None,
                          agent: Optional[str] = None,
-                         prompt_only: bool = False) -> dict:
+                         prompt_only: bool = False,
+                         scopes: Optional[list[Scope]] = None) -> dict:
         """"What should I know right now" with no explicit query — conscious/proactive
         recall: importance + recency + retention, no semantic arm,
         plus the repo's last-session handoff (open threads / summary) if there is one.
         """
         flt = SearchFilter(
-            workspace_id=workspace_id, repo_id=repo_id, include_ancestors=True,
+            workspace_id=workspace_id, repo_id=repo_id, include_ancestors=True, scopes=scopes,
         )
         now = now_ts()
         scored = []
