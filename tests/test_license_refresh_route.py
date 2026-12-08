@@ -237,6 +237,12 @@ def test_a_refresh_overlapping_a_connect_settles_nothing(monkeypatch, connect_me
     release = threading.Event()
     stale = _entitlement_dto("pro", active=False)
     billing_denials = []
+    cache_settlements = []
+    write_cache = v2_api._write_entitlement_cache
+
+    def _write_cache(data):
+        cache_settlements.append(v2_api._CLOUD_CONNECT_LOCK.locked())
+        return write_cache(data)
 
     def _slow_fetch():
         started.set()
@@ -249,8 +255,9 @@ def test_a_refresh_overlapping_a_connect_settles_nothing(monkeypatch, connect_me
         }
 
     monkeypatch.setattr(v2_api, "_fetch_authoritative_entitlement", _slow_fetch)
+    monkeypatch.setattr(v2_api, "_write_entitlement_cache", _write_cache)
     monkeypatch.setattr(cloud_session, "record_billing_denial",
-                        lambda: billing_denials.append(True))
+                        lambda: billing_denials.append(v2_api._CLOUD_CONNECT_LOCK.locked()))
     monkeypatch.setattr(device_connect, "connect", lambda *a, **k: {
         "organization_id": "org_new", "plan": "pro", "cloud_access_active": True,
     })
@@ -268,6 +275,7 @@ def test_a_refresh_overlapping_a_connect_settles_nothing(monkeypatch, connect_me
     if connect_meanwhile:
         assert not v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()
         assert billing_denials == []
+        assert cache_settlements == []
         assert v2_api._read_entitlement_cache() == {}
         assert v2_api._entitlement_refresh_failures == 0
         assert v2_api._entitlement_retry_after == 0.0
@@ -276,4 +284,5 @@ def test_a_refresh_overlapping_a_connect_settles_nothing(monkeypatch, connect_me
         # Control: the same answer without a connect in between is settled as usual.
         assert v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()
         assert billing_denials == [True]
+        assert cache_settlements and all(cache_settlements)
         assert v2_api._read_entitlement_cache()["plan"] == "pro"

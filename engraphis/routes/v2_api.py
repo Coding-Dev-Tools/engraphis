@@ -3311,6 +3311,7 @@ _ENTITLEMENT_REFRESH_SECONDS = 15 * 60
 _ENTITLEMENT_TIMEOUT_SECONDS = 8.0
 _ENTITLEMENT_MAX_RESPONSE_BYTES = 64 * 1024
 _ENTITLEMENT_REFRESH_LOCK = threading.Lock()
+_CLOUD_CONNECT_LOCK = threading.Lock()
 _entitlement_refreshing = False
 _ENTITLEMENT_RETRY_BASE_SECONDS = 30.0
 _ENTITLEMENT_RETRY_MAX_SECONDS = 15 * 60.0
@@ -3851,7 +3852,11 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) 
 
 def _record_authoritative_denial() -> None:
     """Settle both persisted entitlement sources after a 401/402/403 cloud answer."""
+    with _CLOUD_CONNECT_LOCK:
+        _settle_authoritative_denial()
 
+
+def _settle_authoritative_denial() -> None:
     if not _mark_authoritative_denial(getattr(_REFRESH_CONTEXT, "generation", None)):
         logger.info("entitlement denial for a replaced cloud session discarded")
         return
@@ -4088,16 +4093,14 @@ def _run_entitlement_refresh(
             _fetch_authoritative_entitlement() if deadline is None
             else _fetch_authoritative_entitlement(deadline=deadline)
         )
-        with _ENTITLEMENT_REFRESH_LOCK:
-            superseded = generation != _cloud_connect_generation
-        if superseded:
-            pass
-        elif fetched is not None:
-            _write_entitlement_cache(fetched)
-            refreshed = True
-        else:
-            current = _session_entitlement() or _read_entitlement_cache()
-            refreshed = float(current.get("fetched_at") or 0.0) > before
+        with _CLOUD_CONNECT_LOCK:
+            if generation == _cloud_connect_generation:
+                if fetched is not None:
+                    _write_entitlement_cache(fetched)
+                    refreshed = True
+                else:
+                    current = _session_entitlement() or _read_entitlement_cache()
+                    refreshed = float(current.get("fetched_at") or 0.0) > before
     except Exception:  # noqa: BLE001 - a daemon thread must never surface anything
         pass
     finally:
@@ -4524,9 +4527,6 @@ def hosted_license_only():
 def hosted_trial_status(claim_id: str):
     del claim_id
     raise HTTPException(status_code=501, detail=_hosted_license_detail())
-
-
-_CLOUD_CONNECT_LOCK = threading.Lock()
 
 
 class _CloudConnectReq(BaseModel):
