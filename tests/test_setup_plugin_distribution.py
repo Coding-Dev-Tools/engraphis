@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "Coding-Dev-Tools/engraphis"
-README_BENCHMARK_PIN = "c82c3b37e0ede9699cd589896c43d18c1ec55cb4"
+README_BENCHMARK_PIN = "fd12763d6ccbc53eb9d7fb207dd8e931b5f661de"
 README_LINK_PINS = (
     "522def372c45a26d46bc7a05829964ae0240f3a9",
     "522def372c45a26d46bc7a05829964ae0240f3a9",
