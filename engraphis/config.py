@@ -744,6 +744,23 @@ def _parse_llm_provider(value: str) -> str:
     return (value or "").strip().lower() or "openai"
 
 
+_EMBED_DEVICE_RE = re.compile(r"^(?:auto|cpu|cuda(?::\d+)?)$")
+
+
+def _parse_embed_device(value: str) -> str:
+    """Return a supported local embedding device selector, defaulting safely to unset."""
+    normalized = (value or "").strip().lower()
+    if not normalized:
+        return ""
+    if _EMBED_DEVICE_RE.fullmatch(normalized):
+        return normalized
+    _logger.warning(
+        "ENGRAPHIS_EMBED_DEVICE contains an unsupported value; "
+        "using default local device (supported: auto, cpu, cuda, cuda:<index>)"
+    )
+    return ""
+
+
 #: Accepted ``ENGRAPHIS_LLM_EFFORT`` levels (Anthropic ``output_config.effort``).
 LLM_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
@@ -947,6 +964,9 @@ class Settings:
         default_factory=lambda: _env("ENGRAPHIS_SQLITE_DURABILITY", "durable").lower()
     )
 
+    embed_device: str = field(
+        default_factory=lambda: _parse_embed_device(_env("ENGRAPHIS_EMBED_DEVICE", ""))
+    )
     embed_model: str = field(
         default_factory=lambda: _env(
             "ENGRAPHIS_EMBED_MODEL",
@@ -1151,6 +1171,13 @@ class Settings:
                     "Configured vector backend selector is not recognized and "
                     "require_exact_backends=True prevents silent fallback to numpy "
                     "(valid: numpy, sqlite-vec, auto)"
+                )
+            raw_embed_device = _env("ENGRAPHIS_EMBED_DEVICE", "").strip().lower()
+            if raw_embed_device and not _EMBED_DEVICE_RE.fullmatch(raw_embed_device):
+                raise ValueError(
+                    "Configured ENGRAPHIS_EMBED_DEVICE is not recognized and "
+                    "require_exact_backends=True prevents silent fallback "
+                    "(valid: auto, cpu, cuda, cuda:<index>)"
                 )
 
 

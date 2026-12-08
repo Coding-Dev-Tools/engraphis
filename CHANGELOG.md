@@ -44,6 +44,8 @@ All notable changes to Engraphis are documented here. Format loosely follows
   download models, cap lock waits at 500 ms, skip model loading when a turn repeats stored facts,
   and stop at an internal 8-second deadline.
 
+- Choose the local sentence-transformers device with `ENGRAPHIS_EMBED_DEVICE` or the `embed_device` factory argument.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.

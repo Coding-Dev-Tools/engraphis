@@ -1617,6 +1617,7 @@ class MemoryService:
     @classmethod
     def create(cls, db_path: str = ":memory:", *, embed_model: Optional[str] = None,
                embed_revision: Optional[str] = None,
+               embed_device: Optional[str] = None,
                require_immutable_models: bool = False,
                embed_dim: int = 384, vector_backend: str = "numpy",
                rerank_model: Optional[str] = None,
@@ -1668,6 +1669,7 @@ class MemoryService:
         connect = connector_from_env()
         engine = MemoryEngine.create(
             database_path, embed_model=embed_model, embed_revision=embed_revision,
+            embed_device=embed_device,
             require_immutable_models=require_immutable_models,
             embed_dim=embed_dim,
             vector_backend=vector_backend, rerank_model=rerank_model,
