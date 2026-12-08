@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -12,34 +13,29 @@ import pytest
 from scripts import audit, entry
 
 
-def _isolated_git_env() -> dict[str, str]:
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+def _isolated_git_env(inherited: Mapping[str, str]) -> dict[str, str]:
+    env = {key: value for key, value in inherited.items() if not key.upper().startswith("GIT_")}
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     return env
 
 
-def test_isolated_git_env_drops_inherited_git_configuration(monkeypatch) -> None:
-    monkeypatch.setenv("GIT_DIR", "inherited-git-dir")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "inherited-hook-path")
-
-    env = _isolated_git_env()
-
-    assert "GIT_DIR" not in env
-    assert "GIT_CONFIG_COUNT" not in env
-    assert "GIT_CONFIG_KEY_0" not in env
-    assert "GIT_CONFIG_VALUE_0" not in env
-    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
-    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+def test_isolated_git_env_drops_inherited_git_configuration() -> None:
+    env = _isolated_git_env({
+        "GIT_DIR": "inherited-git-dir",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": "inherited-hook-path",
+        "PATH": "test-bin",
+    })
+    assert env == {"PATH": "test-bin", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=", *args],
         cwd=repo,
-        env=_isolated_git_env(),
+        env=_isolated_git_env(os.environ),
         check=True,
         capture_output=True,
     )
