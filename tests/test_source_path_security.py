@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -70,12 +70,19 @@ def test_quick_upload_blocks_before_extraction_and_derivation(service, monkeypat
                                   r"C:\synthetic\ToKeNs\project"])
 @pytest.mark.parametrize("scanner", [_resolve_import_root, scan_document_tree, scan_obsidian_vault])
 def test_selected_root_is_rejected_before_filesystem_access(monkeypatch, path, scanner):
-    def forbidden(*args, **kwargs):
-        pytest.fail("excluded selected root touched the filesystem")
+    synthetic_root = PureWindowsPath(path).anchor + "synthetic"
     with monkeypatch.context() as guard:
-        guard.setattr(os.path, "realpath", forbidden)
-        guard.setattr(os, "lstat", forbidden)
-        guard.setattr(Path, "resolve", forbidden)
+        for owner, method in ((os.path, "realpath"), (os, "lstat"), (Path, "resolve")):
+            original = getattr(owner, method)
+
+            def guarded(target, *args, _original=original, **kwargs):
+                # Coverage also resolves its own source files while the scanner runs.
+                candidate = PureWindowsPath(os.fsdecode(target))
+                if candidate.is_relative_to(synthetic_root):
+                    pytest.fail("excluded selected root touched the filesystem")
+                return _original(target, *args, **kwargs)
+
+            guard.setattr(owner, method, guarded)
         with pytest.raises(ValueError, match="sensitive"):
             scanner(path)
 
