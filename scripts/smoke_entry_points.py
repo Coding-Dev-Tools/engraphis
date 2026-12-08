@@ -34,6 +34,7 @@ from typing import Callable, Iterable, Optional
 # ``tests/test_artifact_smoke.py`` checks it against pyproject.toml's [project.scripts].
 EXPECTED_ENTRY_POINTS = {
     "engraphis": "scripts.entry:main",
+    "engraphis-audit": "scripts.audit:main",
     "engraphis-connect": "scripts.connect:main",
     "engraphis-server": "scripts.start_server:main",
     "engraphis-cli": "scripts.cli:main",
@@ -49,6 +50,7 @@ EXPECTED_ENTRY_POINTS = {
     "engraphis-init": "scripts.init:main",
     "engraphis-update": "scripts.update:main",
     "engraphis-sync": "scripts.sync:main",
+    "engraphis-hooks": "engraphis.hooks_cli:main",
 }
 
 DEFAULT_TIMEOUT_SECONDS = 20.0

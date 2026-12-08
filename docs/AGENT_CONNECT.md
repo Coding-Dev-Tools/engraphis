@@ -73,6 +73,69 @@ actual Engraphis tool call; connecting an app does not copy its entire chat hist
 Engraphis documents and tests generic MCP transports; it does not claim client-specific support
 unless that client has a maintained setup guide and integration test.
 
+## Passive capture hooks: `engraphis hooks`
+
+Optional lifecycle hooks give a coding agent memory without an explicit tool call:
+
+- **Session briefing** (`SessionStart`): a bounded (1,200 characters by default) summary of
+  approved, prompt-eligible memories for the current workspace and repository, injected into the
+  first turn. Pending or quarantined memories are never included.
+- **Passive capture** (`Stop`, or Cursor's `afterAgentResponse`): deterministic, offline
+  extraction of durable statements (decisions, invariants, root causes, conventions) from the
+  agent's last reply. Candidates carrying credentials are dropped (`--secret-mode redact` redacts
+  them instead), exact repeats of anything already stored in the same scope, including retired
+  memories, are skipped, and new candidates are staged as `source="passive-hook"` with
+  `review_state="pending"`. They stay out of prompts until you approve them in the dashboard's
+  write review.
+
+Install, preview, or remove the hooks per client:
+
+```bash
+engraphis hooks install --client claude                # or: cursor, commandcode
+engraphis hooks install --client claude --dry-run      # show the change, write nothing
+engraphis hooks install --client claude --no-stop      # briefing only; removes the capture hook
+engraphis hooks install --client claude --uninstall    # remove only the Engraphis entries
+```
+
+Run `--uninstall` for each client **before** `pip uninstall engraphis`: the installed hooks name
+this installation's interpreter, and nothing removes them once the package is gone. A hook whose
+interpreter has disappeared fails on every session until its entry is deleted.
+
+| Client | File written | Events | Command form |
+|---|---|---|---|
+| Claude Code | `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set) | `SessionStart`, `Stop` | exec form (`command` + `args`, no shell); the `Stop` capture runs with `"async": true` |
+| Cursor | `~/.cursor/hooks.json`; `./.cursor/hooks.json` with `--project` | `sessionStart`, `afterAgentResponse` | PowerShell `&` call operator on Windows, POSIX quoting elsewhere; `timeout` 10 s |
+| Command Code | `~/.commandcode/settings.json` (`COMMANDCODE_SETTINGS_PATH` when set) | `SessionStart`, `Stop` | an unquoted command that runs unchanged in cmd.exe, PowerShell, Git Bash and sh |
+
+`--settings PATH` targets any other file. Command Code's `SessionStart` briefing is skipped when
+the MCP-backed hook from `scripts/install_cc_hook.py` is already present, so a session is never
+briefed twice. Because Command Code's shell is not documented, its command must need no quoting at
+all: on Windows an interpreter path containing spaces is rewritten to its 8.3 short name, and the
+installer refuses the path when the volume has none.
+
+The installer reads the existing file, changes only Engraphis entries (identified by their command
+signature, never by an extra key that a strict settings schema would reject), and leaves every
+other hook as it was. Before each change it copies the previous file to
+`<file>.bak-engraphis-<UTC timestamp>`; a reinstall that changes nothing writes nothing. Settings
+files reached through a symlink or an NTFS junction are refused. The installer also refuses to pin
+hooks to an interpreter inside a uv/uvx cache, which uv may delete at any time; install Engraphis
+into a persistent environment (for example `uv tool install engraphis`) or pass `--force`.
+
+The hooks open the same database as the MCP server: `ENGRAPHIS_DB_PATH` from the host process
+environment or from the owner-private `~/.engraphis/config.env` (or the file named by
+`ENGRAPHIS_ENV_FILE`); Engraphis never searches the working directory for a `.env` file. A
+variable exported only in an interactive shell may not reach a desktop agent, so set it in
+`config.env`. `install` prints the database path it resolved and warns when that file does not
+exist yet; until it does, the hooks stay silent and never create it.
+
+Installed hooks run with `--hook-mode`, which fails open: every outcome exits 0 (a Claude Code
+`Stop` hook that exited 2 would keep the agent from stopping), unknown or stale arguments are
+ignored, and an error prints only its exception type to stderr. Hook mode never downloads a model
+(`HF_HUB_OFFLINE=1`), waits at most 500 ms for a database lock, settles repeated facts on a plain
+SQLite read before loading any embedding model, and ends itself after 8 seconds
+(`ENGRAPHIS_HOOK_DEADLINE_SECONDS` overrides this, up to 60), below the 10-second timeout written
+into each entry.
+
 ## Advisory decisions (Jev)
 
 Engraphis exposes its advisory decision engine as a discovered capability rather than a direct
