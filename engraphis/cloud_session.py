@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Tuple
 from urllib.parse import urlsplit
@@ -72,6 +73,13 @@ def _refresh_digest(value: str) -> str:
 
 def _refresh_identity(value: str) -> tuple[str, str]:
     return str(_session_path()), _refresh_digest(value)
+
+
+@dataclass
+class BillingDenialBinding:
+    """Saved credential identity used by one managed request, if any."""
+
+    identity: Optional[tuple[str, str]] = None
 
 
 def _refresh_is_unusable(saved: dict, value: str) -> bool:
@@ -638,7 +646,7 @@ def saved_session_digest() -> Optional[str]:
     return hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def record_billing_denial() -> bool:
+def record_billing_denial(*, binding: Optional[BillingDenialBinding] = None) -> bool:
     """Mark the saved entitlement inactive after an authoritative billing denial.
 
     A lapsed subscription answers ``402`` on token refresh. That is a *billing* answer, not
@@ -661,8 +669,11 @@ def record_billing_denial() -> bool:
 
     Returns whether this denial newly revoked access; a repeat denial returns ``False`` even
     though the timestamp was rewritten, so a caller can still tell the two apart.
+    A request binding restricts the update to its original saved credential revision.
     """
 
+    if binding is not None and binding.identity is None:
+        return False
     try:
         # Under the same lock ``access_for_workspace`` rotates the credential with. This is a
         # load-modify-save on the shared session file: unguarded, it could read the old
@@ -675,6 +686,10 @@ def record_billing_denial() -> bool:
             saved = _load()
             if not saved:
                 return False
+            if binding is not None:
+                persisted = credential_field(saved, "refresh_credential")
+                if not persisted or _refresh_identity(persisted) != binding.identity:
+                    return False
             already_denied = (
                 saved.get("cloud_access_active") is False
                 and not saved.get("cloud_features")
@@ -1044,6 +1059,7 @@ def configured(*, require_compute: bool = True) -> bool:
 def access_for_workspace(
     workspace_id: Optional[str], *, require_compute: bool = True,
     deadline: Optional[float] = None,
+    billing_denial_binding: Optional[BillingDenialBinding] = None,
 ) -> Tuple[str, str, str]:
     """Return ``(access_token, organization_id, compute_url)`` for a bound workspace.
 
@@ -1057,6 +1073,8 @@ def access_for_workspace(
     ``require_compute=True`` to validate that destination before sending credentials.
     """
 
+    if billing_denial_binding is not None:
+        billing_denial_binding.identity = None
     _check_deadline(deadline)
     raw_direct_token = os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", "")
     direct_token = credential_text(raw_direct_token)
@@ -1130,6 +1148,12 @@ def access_for_workspace(
                 else _post_refresh(control, refresh, workspace_id, token_subject, deadline=deadline)
             )
         except CloudSessionError as exc:
+            if (
+                exc.status == 402
+                and billing_denial_binding is not None
+                and _persisted_refresh_selected(saved)
+            ):
+                billing_denial_binding.identity = _refresh_identity(refresh)
             if exc.refresh_unusable:
                 _mark_refresh_unusable(saved, refresh)
             raise
@@ -1221,4 +1245,6 @@ def access_for_workspace(
                 refresh_unusable=True,
             ) from exc
         _check_deadline(deadline)
+        if billing_denial_binding is not None:
+            billing_denial_binding.identity = _refresh_identity(rotated)
         return access, organization_id, compute
