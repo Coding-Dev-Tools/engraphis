@@ -253,15 +253,23 @@ def test_local_cli_ingest_is_recallable_across_clean_processes(tmp_path):
     This reproduces the installed-wheel failure mode without network or model downloads:
     each command starts a fresh process against one explicitly configured SQLite file.
     """
+    # Each child imports Settings anew. Keep the operator's config file and provider
+    # settings out of both commands, including those loaded into the parent at import.
     environment = {
-        **os.environ,
+        key: value for key, value in os.environ.items()
+        if not key.upper().startswith(("ENGRAPHIS_", "JEV_", "TYPESAFE_"))
+    }
+    environment.update({
+        "HOME": str(tmp_path),
+        "USERPROFILE": str(tmp_path),
+        "ENGRAPHIS_STATE_DIR": str(tmp_path / ".engraphis"),
         "ENGRAPHIS_DB_PATH": str(tmp_path / "cli.db"),
         "ENGRAPHIS_EMBED_MODEL": "",
         "ENGRAPHIS_EXTRACTOR": "none",
         "ENGRAPHIS_GRAPH_EXTRACTOR": "none",
         "ENGRAPHIS_UPDATE_CHECK": "0",
         "ENGRAPHIS_WORKSPACES": "",
-    }
+    })
     ingest = subprocess.run(
         [sys.executable, "-m", "scripts.cli", "ingest", "The release is blue.", "-n", "ops"],
         cwd=ROOT, env=environment, text=True, capture_output=True, timeout=30, check=False,
