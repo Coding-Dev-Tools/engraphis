@@ -10,6 +10,7 @@ from engraphis.core import engine as core_engine
 from engraphis.core import store as core_store
 from engraphis.core.engine import FactSpec, MemoryEngine
 from engraphis.core.interfaces import MemoryType, Scope, SearchFilter
+from engraphis.core.mutations import memory_version
 
 _T0 = 2000.0
 _TICK = 0.015625
@@ -554,6 +555,35 @@ def test_stepped_correct_advances_past_same_tick_predecessor(tmp_path, stepped_c
         assert len(clock.sleeps) >= 2
         _assert_closed_one_tick_later(eng, mem["id"])
         assert eng.store.get_memory(new["id"]).valid_from == _T0 + _TICK
+    finally:
+        eng.close()
+
+
+@pytest.mark.parametrize("operation", ["correct", "revise"])
+def test_backdated_correction_preserves_a_pre_call_snapshot(tmp_path, stepped_clock, operation):
+    eng, wid, rid = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock(sleeps_per_tick=1)
+        source = _remember(eng, wid, rid, "Retry cap is 3.", valid_from=100.0)["id"]
+        version = memory_version(eng.store.get_memory(source))
+        clock.sleep(_TICK)
+        before = clock.now()
+        assert eng.store.get_memory(source).ingested_at < before
+
+        if operation == "correct":
+            successor = eng.correct(source, "Retry cap is 5.")["id"]
+        else:
+            successor = eng.revise_memory(source, expected_version=version, operation_id="retry-cap",
+                                          content="Retry cap is 5.")["id"]
+        transition = eng.store.get_memory(successor).ingested_at
+
+        def visible_at(anchor):
+            flt = SearchFilter(workspace_id=wid, repo_id=rid, valid_at=anchor, known_at=anchor)
+            return [record.id for record in eng.store.list_memories(flt)]
+
+        assert visible_at(before) == [source]
+        assert before < transition <= clock.now()
+        assert visible_at(transition) == [successor]
     finally:
         eng.close()
 
