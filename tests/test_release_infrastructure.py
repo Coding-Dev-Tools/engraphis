@@ -722,7 +722,9 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
     assert 'pip install --upgrade "filelock>=4.2.1,<5"' in _text("Dockerfile")
     glama_dockerfile = _text("Dockerfile.glama")
     assert "@sha256:" in glama_dockerfile
-    assert 'pip install --upgrade "filelock>=4.2.1,<5"' in glama_dockerfile
+    assert 'pip install --upgrade ".[mcp]" "filelock>=4.2.1,<5"' in glama_dockerfile
+    assert "/usr/local/lib/python3.15/site-packages/pip" in glama_dockerfile
+    assert "chmod 700 /home/engraphis/.engraphis" in glama_dockerfile
     assert "USER engraphis" in glama_dockerfile
     assert "ENGRAPHIS_DB_PATH=/tmp/" not in glama_dockerfile
 

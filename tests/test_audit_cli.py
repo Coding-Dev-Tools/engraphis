@@ -262,11 +262,8 @@ def _real_git(tmp_path: Path) -> Path:
 
 def _plant_git(directory: Path, name: str = "git") -> Path:
     path = directory / (name + (".exe" if os.name == "nt" else ""))
-    if os.name == "nt":
-        shutil.copyfile(sys.executable, path)
-    else:
-        path.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-        path.chmod(0o755)
+    path.touch()
+    path.chmod(0o755)
     return path
 
 
@@ -385,7 +382,7 @@ def test_resolve_git_skips_repo_path_symlink_aliases(
         target, directory = external_bin, True
     else:
         target = _plant_git(repo, "owned-git")
-        alias = external_bin / target.name
+        alias = external_bin / ("git.exe" if os.name == "nt" else "git")
         path_entry = external_bin
         directory = False
     try:
@@ -427,8 +424,8 @@ def test_resolve_git_fails_closed_for_dangling_git_symlink(
     monkeypatch, tmp_path: Path
 ) -> None:
     marker = tmp_path / ".git"
-    is_symlink = Path.is_symlink
-    monkeypatch.setattr(Path, "is_symlink", lambda path: path == marker or is_symlink(path))
+    lexists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda path: path == marker or lexists(path))
     assert audit._resolve_git(tmp_path) is None
 
 
@@ -442,10 +439,9 @@ def test_linked_worktree_metadata_fails_closed_for_dangling_commondir_symlink(
     marker = worktree / ".git"
     marker.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
     commondir = gitdir / "commondir"
-    is_file, is_symlink = Path.is_file, Path.is_symlink
-    monkeypatch.setattr(Path, "is_file", lambda path: False if path == commondir else is_file(path))
-    monkeypatch.setattr(Path, "is_symlink", lambda path: path == commondir or is_symlink(path))
-    assert audit._git_metadata_roots(marker, worktree) is None
+    lexists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda path: path == commondir or lexists(path))
+    assert audit._git_worktree_roots(worktree) is None
 
 
 @pytest.mark.parametrize(
@@ -518,3 +514,34 @@ def test_resolve_git_handles_quoted_windows_path_entry(monkeypatch, tmp_path: Pa
 def test_sanitize_subject_strips_format_characters() -> None:
     raw = "fix\u200b: a\u202etoken\u2066 swap"
     assert audit._sanitize_subject(raw) == "fix: atoken swap"
+
+
+def test_resolve_git_skips_unreadable_path_entry(monkeypatch, tmp_path: Path) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    good = tmp_path / "good"
+    good.mkdir()
+    good_git = _plant_git(good)
+
+    orig_is_file = Path.is_file
+
+    def fake_is_file(self: Path) -> bool:
+        if self.parent == blocked.resolve():
+            raise PermissionError("access denied")
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(blocked), str(good)]))
+    _assert_real_git(tmp_path / "repo", good_git)
+
+
+def test_read_recent_git_subject_stderr_is_ascii_safe_for_unicode_repo_path(
+    tmp_path: Path, capsys
+) -> None:
+    _real_git(tmp_path)
+    unicode_dir = tmp_path / "caf\u00e9-\u2014-repo"
+    unicode_dir.mkdir()
+    assert audit._read_recent_git_subject(unicode_dir) is None
+    err = capsys.readouterr().err
+    err.encode("ascii")
+    assert "\u2014" not in err

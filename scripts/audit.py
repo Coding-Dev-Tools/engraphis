@@ -118,42 +118,30 @@ def _ascii_safe(text: str) -> str:
     return text.replace("\u2014", "-").replace("\u2013", "-").encode("ascii", errors="replace").decode("ascii")
 
 
-def _is_within(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
 def _git_pointer(path: Path, base: Path, prefix: str = "") -> Path:
-    if path.stat().st_size > 4096:
+    if not path.is_file():
+        raise ValueError("Git pointer must be a regular file")
+    with path.open("rb") as pointer:
+        raw = pointer.read(4097)
+    if len(raw) > 4096:
         raise ValueError("Git pointer file is too large")
-    value = path.read_text(encoding="utf-8").strip()
-    if prefix and not value.startswith(prefix):
+    value = raw.decode("utf-8").strip()
+    if not value.startswith(prefix):
         raise ValueError("Git pointer has an invalid prefix")
-    value = value[len(prefix):].strip() if prefix else value
+    value = value[len(prefix):].strip()
     if not value or "\n" in value:
         raise ValueError("Git pointer has an invalid path")
-    target = Path(value)
-    return (target if target.is_absolute() else base / target).resolve()
+    return (base / value).resolve()
 
 
-def _git_metadata_roots(marker: Path, worktree_root: Path) -> Optional[tuple[Path, ...]]:
-    """Resolve .git files/directories and shared metadata paths without Git."""
-    try:
-        gitdir = marker.resolve() if marker.is_dir() else _git_pointer(marker, worktree_root, "gitdir: ")
-        if not gitdir.is_dir():
-            return None
-        commondir_file = gitdir / "commondir"
-        commondir = (
-            _git_pointer(commondir_file, gitdir)
-            if commondir_file.is_file() or commondir_file.is_symlink()
-            else gitdir
-        )
-        return (gitdir, commondir) if commondir.is_dir() else None
-    except (OSError, RuntimeError, ValueError):
-        return None
+def _git_metadata_roots(marker: Path) -> tuple[Path, Path]:
+    """Return the administrative and common Git directories, or raise on invalid metadata."""
+    gitdir = marker.resolve() if marker.is_dir() else _git_pointer(marker, marker.parent, "gitdir: ")
+    pointer = gitdir / "commondir"
+    shared = _git_pointer(pointer, gitdir) if os.path.lexists(pointer) else gitdir
+    if not gitdir.is_dir() or not shared.is_dir():
+        raise ValueError("Git metadata directory does not exist")
+    return gitdir, shared
 
 
 def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
@@ -164,21 +152,13 @@ def _git_worktree_roots(target: Path) -> Optional[tuple[Path, ...]]:
         resolved = expanded.resolve()
         if not resolved.is_dir():
             return ()
-        roots = []
+        roots: set[Path] = set()
         candidates = (*lexical.parents, lexical, *resolved.parents, resolved)
-        for candidate in candidates:
+        for candidate in dict.fromkeys(candidates):
             marker = candidate / ".git"
             if marker.is_dir() or marker.is_file():
-                for root in (candidate, candidate.resolve()):
-                    if root not in roots:
-                        roots.append(root)
-                metadata_roots = _git_metadata_roots(marker, candidate.resolve())
-                if metadata_roots is None:
-                    return None
-                for root in metadata_roots:
-                    if root not in roots:
-                        roots.append(root)
-            elif marker.exists() or marker.is_symlink():
+                roots.update((candidate, candidate.resolve(), *_git_metadata_roots(marker)))
+            elif os.path.lexists(marker):
                 return None
         return tuple(roots)
     except (OSError, RuntimeError, ValueError):
@@ -204,25 +184,17 @@ def _resolve_git(target: Path) -> Optional[str]:
         lexical_target = Path(os.path.abspath(expanded_target))
         resolved_target = expanded_target.resolve()
         cwd = Path.cwd().resolve()
-    except OSError:
+    except (OSError, RuntimeError, ValueError):
         return None
-    except (RuntimeError, ValueError):
-        return None
-    worktree_roots = _git_worktree_roots(expanded_target)
-    if worktree_roots is None:
-        return None
-    cwd_worktree_roots = _git_worktree_roots(cwd)
-    if cwd_worktree_roots is None:
-        return None
+    protected = {lexical_target, resolved_target}
+    for directory in (expanded_target, cwd):
+        roots = _git_worktree_roots(directory)
+        if roots is None:
+            return None
+        protected.update(roots)
 
     def is_repository_path(path: Path) -> bool:
-        return (
-            path == cwd
-            or _is_within(path, lexical_target)
-            or _is_within(path, resolved_target)
-            or any(_is_within(path, root) for root in worktree_roots)
-            or any(_is_within(path, root) for root in cwd_worktree_roots)
-        )
+        return path == cwd or any(path.is_relative_to(root) for root in protected)
 
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if is_windows and len(entry) >= 2 and entry[0] == '"' and entry[-1] == '"':
@@ -238,13 +210,13 @@ def _resolve_git(target: Path) -> Optional[str]:
             continue
         for name in names:
             candidate = folder / name
-            if candidate.is_file() and (is_windows or os.access(candidate, os.X_OK)):
-                try:
-                    resolved_candidate = candidate.resolve()
-                except (OSError, RuntimeError, ValueError):
+            try:
+                if not candidate.is_file() or (not is_windows and not os.access(candidate, os.X_OK)):
                     continue
-                if is_repository_path(candidate) or is_repository_path(resolved_candidate):
-                    continue
+                resolved_candidate = candidate.resolve()
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if not is_repository_path(candidate) and not is_repository_path(resolved_candidate):
                 return str(candidate)
     return None
 
@@ -369,8 +341,10 @@ def _read_recent_git_subject(repo_path: Path) -> Optional[str]:
         return None
     if return_code != 0 or not output:
         print(
-            f"engraphis-audit: no commit subject from --repo {target} (not a git repository, "
-            "unreadable, or git refused it as unsafe); using generic prompt.",
+            _ascii_safe(
+                f"engraphis-audit: no commit subject from --repo {target} (not a git repository, "
+                "unreadable, or git refused it as unsafe); using generic prompt."
+            ),
             file=sys.stderr,
         )
         return None
