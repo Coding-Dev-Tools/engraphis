@@ -1133,7 +1133,3 @@ def test_resolve_managed_auth_maps_oserror_to_unreachable(monkeypatch):
             llm._resolve_managed_auth()
         assert exc_info.value.unreachable is True
         assert exc_info.value.status is None
-
-
-
-
