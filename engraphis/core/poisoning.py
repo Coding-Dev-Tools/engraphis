@@ -542,6 +542,31 @@ def prompt_eligible(provenance: object, metadata: object = None) -> bool:
     )
 
 
+REMOTE_SAFE_SENSITIVITIES = frozenset({"normal", "sensitive"})
+
+
+def effective_source_sensitivity(sensitivity: object, metadata: object = None) -> str:
+    """Combine current and legacy labels, treating malformed or unknown labels as secret."""
+    if metadata is not None and not isinstance(metadata, Mapping):
+        return "secret"
+    labels = [sensitivity]
+    if isinstance(metadata, Mapping) and "sensitivity" in metadata:
+        labels.append(metadata["sensitivity"])
+    effective = "normal"
+    for label in labels:
+        normalized = label.strip().casefold() if isinstance(label, str) else ""
+        if normalized not in REMOTE_SAFE_SENSITIVITIES:
+            return "secret"
+        if normalized == "sensitive":
+            effective = normalized
+    return effective
+
+
+def remote_processing_allowed(sensitivity: object, metadata: object = None) -> bool:
+    """Require an explicit permitted label before handing source text to a provider."""
+    return effective_source_sensitivity(sensitivity, metadata) in REMOTE_SAFE_SENSITIVITIES
+
+
 def edge_provenance_prompt_eligible(provenance: object) -> bool:
     """Reject explicit edge distrust while preserving marker-less legacy edges.
 
