@@ -322,12 +322,12 @@ def test_refresh_revocation_settles_the_credential_it_retired(monkeypatch, statu
     if reconnect:
         settle = v2_api._record_authoritative_denial
 
-        def reconnect_then_settle(binding):
+        def reconnect_then_settle(binding, *, deadline=None):
             cloud_session.save_bootstrap(
                 dict(registration, organization_id="current-org", refresh_credential="current-fixture"),
                 control_url=CONTROL_URL,
             )
-            settle(binding)
+            settle(binding, deadline=deadline)
 
         monkeypatch.setattr(v2_api, "_record_authoritative_denial", reconnect_then_settle)
     monkeypatch.setattr(cloud_session, "_post_refresh", revoke)
@@ -397,3 +397,165 @@ def test_managed_and_dashboard_denials_after_cli_reconnect_leave_new_account_act
     assert current["organization_id"] == "current-org"
     assert current["cloud_access_active"] is True
     assert not v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+@pytest.mark.parametrize("switch", ["never", "before", "during", "after"])
+def test_denial_with_unavailable_settlement_lock_is_account_bound(monkeypatch, tmp_path, status, switch):
+    _connect(monkeypatch, pinned_token=False)
+    registration = {"organization_id": "fixture-org", "refresh_credential": "fixture-first",
+                    "plan": "team", "cloud_access_active": True, "cloud_features": ["team"]}
+    cloud_session.save_bootstrap(registration, control_url=CONTROL_URL)
+    first = cloud_session._load()
+    replacement = dict(first, refresh_credential="fixture-replacement")
+
+    def deny(*args, **kwargs):
+        if switch == "before":
+            cloud_session._save(replacement)
+        raise cloud_session.CloudSessionError("Synthetic denial", status=status)
+
+    # A directory cannot serve as the private regular lock file. The real lock setup
+    # must fail while the synthetic saved session and compatibility cache remain readable.
+    unusable = tmp_path / "settlement" / "not-a-lock-file"
+    unusable.mkdir(parents=True)
+    monkeypatch.setattr(cloud_session, "_refresh_lock_path", lambda: unusable)
+    if switch == "during":
+        snapshot = v2_api._session_entitlement_snapshot
+
+        def replace_during_snapshot():
+            if v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set():
+                cloud_session._save(replacement)
+            return snapshot()
+
+        monkeypatch.setattr(v2_api, "_session_entitlement_snapshot", replace_during_snapshot)
+    monkeypatch.setattr(cloud_session, "access_for_workspace", deny)
+    v2_api._force_entitlement_refresh()
+    if switch in ("never", "after"):
+        assert v2_api.get_license()["features"] == []
+    if switch == "after":
+        cloud_session._save(replacement)
+    if switch != "never":
+        assert v2_api.get_license()["access_state"] == "active"
+    assert cloud_session._load() == (first if switch == "never" else replacement)
+    assert not v2_api._read_entitlement_cache()
+
+
+def test_process_only_denial_requires_a_fresh_entitlement_for_the_same_revision(monkeypatch, tmp_path):
+    _connect(monkeypatch, pinned_token=False)
+    account = {"organization_id": "fixture-org", "refresh_credential": "fixture-first",
+               "plan": "team", "cloud_access_active": True, "cloud_features": ["team"]}
+    cloud_session.save_bootstrap(account, control_url=CONTROL_URL)
+    binding = cloud_session.capture_entitlement_revision()
+    unusable = tmp_path / "private" / "not-a-file"
+    unusable.mkdir(parents=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud_session, "_refresh_lock_path", lambda: unusable)
+        v2_api._record_authoritative_denial(binding)
+    assert v2_api.get_license()["features"] == []
+
+    saved = cloud_session._load()
+    cloud_session._save(dict(saved, installation_label="changed local label"))
+    assert v2_api.get_license()["features"] == []
+    # A real successful bootstrap re-confirms the plan. Keep the credential fixed
+    # so recovery cannot be explained by an account switch.
+    cloud_session.save_bootstrap(account, control_url=CONTROL_URL)
+    assert cloud_session.capture_entitlement_revision() == binding
+    assert v2_api.get_license()["access_state"] == "active"
+
+
+def test_late_reader_cannot_clear_a_newer_process_denial(monkeypatch, tmp_path):
+    _connect(monkeypatch, pinned_token=False)
+    account = {"organization_id": "fixture-org", "refresh_credential": "fixture-first",
+               "plan": "team", "cloud_access_active": True, "cloud_features": ["team"]}
+    cloud_session.save_bootstrap(account, control_url=CONTROL_URL)
+    binding = cloud_session.capture_entitlement_revision()
+    unusable = tmp_path / "private" / "not-a-file"
+    unusable.mkdir(parents=True)
+    monkeypatch.setattr(cloud_session, "_refresh_lock_path", lambda: unusable)
+    v2_api._record_authoritative_denial(binding)
+    read = v2_api._session_entitlement_snapshot
+    sampled = threading.Event()
+    resume = threading.Event()
+
+    def delayed_read():
+        result = read()
+        if threading.current_thread().name == "sample-denial":
+            sampled.set()
+            assert resume.wait(3)
+        return result
+
+    monkeypatch.setattr(v2_api, "_session_entitlement_snapshot", delayed_read)
+    reader = threading.Thread(target=v2_api.get_license, name="sample-denial")
+    reader.start()
+    try:
+        assert sampled.wait(2)
+        # A newer denial for the same credential owns the guard even if a reader
+        # sampled different bytes before it landed.
+        cloud_session._save(dict(cloud_session._load(), installation_label="newer local label"))
+        v2_api._record_authoritative_denial(binding)
+    finally:
+        resume.set()
+        reader.join(3)
+    assert not reader.is_alive()
+    assert v2_api.get_license()["features"] == []
+    assert v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()
+
+
+@pytest.mark.parametrize("lock", ["dashboard", "credential"])
+@pytest.mark.parametrize("denied", [True, False])
+def test_forced_refresh_settlement_obeys_original_deadline(monkeypatch, lock, denied):
+    _connect(monkeypatch)
+    _seed_fresh_cache()
+    cloud = _FakeControlPlane(_entitlement_dto("team"))
+    _serve(monkeypatch, cloud)
+    original_fetch = v2_api._fetch_authoritative_entitlement
+    held = v2_api._CLOUD_CONNECT_LOCK if lock == "dashboard" else cloud_session._REFRESH_THREAD_LOCK
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with held:
+            acquired.set()
+            assert release.wait(4)
+
+    blocker = threading.Thread(target=hold)
+
+    def reach_settlement():
+        blocker.start()
+        assert acquired.wait(2)
+
+    if denied:
+        def deny(*args, **kwargs):
+            reach_settlement()
+            raise cloud_session.CloudSessionError("Synthetic denial", status=402)
+        monkeypatch.setattr(cloud_session, "access_for_workspace", deny)
+    else:
+        def fetch(deadline=None):
+            result = original_fetch(deadline=deadline)
+            assert result is not None
+            reach_settlement()
+            return result
+        monkeypatch.setattr(v2_api, "_fetch_authoritative_entitlement", fetch)
+
+    monkeypatch.setattr(v2_api, "_FORCED_REFRESH_DEADLINE_SECONDS", 0.15)
+    finished = threading.Event()
+
+    def force():
+        try:
+            v2_api._force_entitlement_refresh()
+        finally:
+            finished.set()
+
+    refresh = threading.Thread(target=force)
+    refresh.start()
+    try:
+        assert acquired.wait(2)
+        assert finished.wait(0.75), "the forced refresh was still waiting on the settlement lock"
+    finally:
+        release.set()
+        refresh.join(3)
+        blocker.join(3)
+    assert not v2_api._entitlement_refreshing
+    assert v2_api._read_entitlement_cache()["plan"] == "pro"
+    if denied:
+        assert v2_api.get_license()["plan_source"] == "authoritative_denial"

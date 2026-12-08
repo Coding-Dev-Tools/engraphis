@@ -81,6 +81,18 @@ class BillingDenialBinding:
 
     identity: Optional[tuple[str, str]] = None
 
+    def matches(self, saved: dict) -> bool:
+        return self.identity is not None and self.identity == _entitlement_revision(
+            saved, retired=self.identity[1].startswith("retired:")
+        )
+
+    def was_replaced(self) -> bool:
+        """A read error cannot prove that another credential superseded this denial."""
+        try:
+            return not self.matches(_load())
+        except CloudSessionError:
+            return False
+
 
 def _direct_revision_prefix(token: str, organization: str) -> str:
     return "direct:" + _refresh_digest(token) + ":" + _refresh_digest(organization) + ":"
@@ -111,15 +123,18 @@ def capture_entitlement_revision() -> BillingDenialBinding:
 
 
 @contextmanager
-def entitlement_settlement(binding: Optional[BillingDenialBinding]) -> Iterator[Optional[Callable[[], bool]]]:
+def entitlement_settlement(
+    binding: Optional[BillingDenialBinding], *, deadline: Optional[float] = None,
+) -> Iterator[Optional[Callable[[], bool]]]:
     """Hold the cross-process refresh lock through a matching entitlement or denial write."""
     if binding is None:
         yield record_billing_denial
         return
-    with _refresh_lock():
+    with _refresh_lock(deadline=deadline):
         saved = _load()
+        _check_deadline(deadline)
         revision = binding.identity
-        if revision is None or revision != _entitlement_revision(saved, retired=revision[1].startswith("retired:")):
+        if revision is None or not binding.matches(saved):
             yield None
         elif revision[1].startswith(("direct:", "environment:")):
             yield lambda: False
