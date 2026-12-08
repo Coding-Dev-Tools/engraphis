@@ -77,18 +77,33 @@ def _refresh_identity(value: str) -> tuple[str, str]:
 
 @dataclass
 class BillingDenialBinding:
-    """Saved credential revision used by one control-plane request."""
+    """Credential revision used by one managed or dashboard request."""
 
     identity: Optional[tuple[str, str]] = None
 
 
-def _entitlement_revision(saved: dict) -> Optional[tuple[str, str]]:
+def _direct_revision_prefix(token: str, organization: str) -> str:
+    return "direct:" + _refresh_digest(token) + ":" + _refresh_digest(organization) + ":"
+
+
+def _entitlement_revision(saved: dict, *, retired: bool = False) -> Optional[tuple[str, str]]:
     direct = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN"))
-    if direct and os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip():
+    organization = os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip()
+    if retired:
+        # A replacement saved or environment credential supersedes this revocation.
+        digest = saved.get("refresh_unusable_digest")
+        if ((direct and organization) or _persisted_refresh_selected(saved)
+                or not saved.get("refresh_unusable") or not isinstance(digest, str) or not digest):
+            return None
+        return str(_session_path()), "retired:" + digest + ":" + _refresh_digest(_selected_refresh(saved))
+    if direct and organization:
         persisted = credential_field(saved, "refresh_credential")
-        return str(_session_path()), "direct:" + _refresh_digest(direct) + ":" + _refresh_digest(persisted)
+        return str(_session_path()), _direct_revision_prefix(direct, organization) + _refresh_digest(persisted)
     refresh = _selected_refresh(saved)
-    return _refresh_identity(refresh) if refresh else None
+    if refresh:
+        path, digest = _refresh_identity(refresh)
+        return (path, digest) if _persisted_refresh_selected(saved) else (path, "environment:" + digest)
+    return None
 
 
 def capture_entitlement_revision() -> BillingDenialBinding:
@@ -103,9 +118,10 @@ def entitlement_settlement(binding: Optional[BillingDenialBinding]) -> Iterator[
         return
     with _refresh_lock():
         saved = _load()
-        if binding.identity is None or binding.identity != _entitlement_revision(saved):
+        revision = binding.identity
+        if revision is None or revision != _entitlement_revision(saved, retired=revision[1].startswith("retired:")):
             yield None
-        elif binding.identity[1].startswith("direct:") or not _persisted_refresh_selected(saved):
+        elif revision[1].startswith(("direct:", "environment:")):
             yield lambda: False
         else:
             yield lambda: _deny_saved_entitlement(saved)
@@ -121,7 +137,7 @@ def _refresh_is_unusable(saved: dict, value: str) -> bool:
     )
 
 
-def _mark_refresh_unusable(saved: dict, value: str) -> None:
+def _mark_refresh_unusable(saved: dict, value: str) -> dict:
     """Prevent replay after a response that may have spent the one-time credential."""
 
     if value:
@@ -134,6 +150,7 @@ def _mark_refresh_unusable(saved: dict, value: str) -> None:
     # state lets an operator safely replace a failed environment bootstrap credential.
     updated["refresh_unusable_digest"] = _refresh_digest(value)
     _save(updated)
+    return updated
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -675,7 +692,7 @@ def saved_session_digest() -> Optional[str]:
     return hashlib.sha256(raw.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def record_billing_denial() -> bool:
+def record_billing_denial(*, binding: Optional[BillingDenialBinding] = None) -> bool:
     """Mark the saved entitlement inactive after an authoritative billing denial.
 
     A lapsed subscription answers ``402`` on token refresh. That is a *billing* answer, not
@@ -698,9 +715,15 @@ def record_billing_denial() -> bool:
 
     Returns whether this denial newly revoked access; a repeat denial returns ``False`` even
     though the timestamp was rewritten, so a caller can still tell the two apart.
+    A request binding restricts the update to its original saved credential revision.
     """
 
+    if binding is not None and binding.identity is None:
+        return False
     try:
+        if binding is not None:
+            with entitlement_settlement(binding) as persist:
+                return persist() if persist is not None else False
         # Under the same lock ``access_for_workspace`` rotates the credential with. This is a
         # load-modify-save on the shared session file: unguarded, it could read the old
         # single-use refresh credential while another worker was mid-rotation and then write
@@ -1099,6 +1122,9 @@ def access_for_workspace(
     ``require_compute=True`` to validate that destination before sending credentials.
     """
 
+    previous_revision = billing_denial_binding.identity if billing_denial_binding is not None else None
+    if billing_denial_binding is not None:
+        billing_denial_binding.identity = None
     _check_deadline(deadline)
     raw_direct_token = os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", "")
     direct_token = credential_text(raw_direct_token)
@@ -1112,6 +1138,12 @@ def access_for_workspace(
             if require_compute and direct_compute else direct_compute
         )
         _check_deadline(deadline)
+        # The dashboard captures the on-disk revision before requesting a token.
+        # A managed direct-token call has no saved entitlement to update and does no disk I/O.
+        if (billing_denial_binding is not None and previous_revision is not None
+                and previous_revision[0] == str(_session_path())
+                and previous_revision[1].startswith(_direct_revision_prefix(direct_token, direct_org))):
+            billing_denial_binding.identity = previous_revision
         return direct_token, direct_org, compute_url
 
     # Do not create the owner-only state directory merely to report an unconnected
@@ -1175,7 +1207,12 @@ def access_for_workspace(
             )
         except CloudSessionError as exc:
             if exc.refresh_unusable:
-                _mark_refresh_unusable(saved, refresh)
+                updated = _mark_refresh_unusable(saved, refresh)
+                # A definitive revocation retires the credential before the dashboard
+                # receives the answer. Bind that answer to the retirement it performed.
+                if (billing_denial_binding is not None and exc.status in {401, 403}
+                        and _persisted_refresh_selected(saved)):
+                    billing_denial_binding.identity = _entitlement_revision(updated, retired=True)
             raise
         # Same untrusted-provider boundary as ``save_bootstrap``: a non-string credential
         # would otherwise be stored as its ``repr`` and submitted on the next refresh.

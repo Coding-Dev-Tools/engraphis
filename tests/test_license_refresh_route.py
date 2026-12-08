@@ -8,6 +8,8 @@ backoff) still applies, plus a per-process minimum interval and a shared deadlin
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import multiprocessing
 import threading
 import time
 import urllib.error
@@ -303,4 +305,95 @@ def test_denial_from_another_saved_revision_preserves_reconnected_account(monkey
     monkeypatch.setattr(cloud_session, "access_for_workspace", switch_then_deny)
     assert v2_api._fetch_authoritative_entitlement() is None
     assert cloud_session.saved_entitlement()["cloud_access_active"] is True
+    assert not v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("reconnect", [False, True])
+def test_refresh_revocation_settles_the_credential_it_retired(monkeypatch, status, reconnect):
+    _connect(monkeypatch, pinned_token=False)
+    registration = {"organization_id": "previous-org", "refresh_credential": "previous-fixture",
+                    "plan": "team", "cloud_access_active": True}
+    cloud_session.save_bootstrap(registration, control_url=CONTROL_URL)
+
+    def revoke(*args, **kwargs):
+        raise cloud_session._refresh_http_error(status)
+
+    if reconnect:
+        settle = v2_api._record_authoritative_denial
+
+        def reconnect_then_settle(binding):
+            cloud_session.save_bootstrap(
+                dict(registration, organization_id="current-org", refresh_credential="current-fixture"),
+                control_url=CONTROL_URL,
+            )
+            settle(binding)
+
+        monkeypatch.setattr(v2_api, "_record_authoritative_denial", reconnect_then_settle)
+    monkeypatch.setattr(cloud_session, "_post_refresh", revoke)
+    assert v2_api._fetch_authoritative_entitlement() is None
+    assert bool(cloud_session._load().get("refresh_unusable")) is not reconnect
+    assert cloud_session.saved_entitlement()["cloud_access_active"] is reconnect
+    assert v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set() is not reconnect
+
+
+def _save_replacement_account_from_cli_process():
+    # This process shares only the isolated state directory with the two callers.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(cloud_session, "validate_cloud_base_url", lambda url: url)
+        cloud_session.save_bootstrap(
+            {"organization_id": "current-org", "refresh_credential": "current-fixture",
+             "plan": "team", "cloud_access_active": True}, control_url=CONTROL_URL,
+        )
+
+
+def test_managed_and_dashboard_denials_after_cli_reconnect_leave_new_account_active(monkeypatch):
+    from engraphis import hosted_client
+    from engraphis.llm.client import LLMClient, _LLMProviderError
+
+    _connect(monkeypatch, pinned_token=False)
+    cloud_session.save_bootstrap(
+        {"organization_id": "previous-org", "refresh_credential": "initial-fixture"},
+        control_url=CONTROL_URL,
+    )
+    managed_pending = threading.Event()
+    dashboard_pending = threading.Event()
+    reconnected = threading.Event()
+    rotations = iter(("first-fixture", "second-fixture"))
+
+    def refresh(*args, **kwargs):
+        return {"access_token": "access-fixture", "organization_id": "previous-org",
+                "refresh_credential": next(rotations)}
+
+    def late_chat_denial(*args, **kwargs):
+        managed_pending.set()
+        assert reconnected.wait(10)
+        raise _LLMProviderError(status=402)
+
+    class Control:
+        def open(self, request, **kwargs):
+            dashboard_pending.set()
+            assert reconnected.wait(10)
+            raise urllib.error.HTTPError(request.full_url, 402, "fixture denial", {}, None)
+
+    monkeypatch.setattr(cloud_session, "_post_refresh", refresh)
+    monkeypatch.setattr(hosted_client, "build_pinned_https_opener", lambda *a, **kw: Control())
+    monkeypatch.setattr(LLMClient, "_chat_openai_compat", late_chat_denial)
+    with LLMClient(provider="managed") as llm, ThreadPoolExecutor(max_workers=2) as pool:
+        managed = pool.submit(llm.chat, [{"role": "user", "content": "fixture"}])
+        try:
+            assert managed_pending.wait(10)
+            dashboard = pool.submit(v2_api._fetch_authoritative_entitlement)
+            assert dashboard_pending.wait(10)
+            with ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn")) as cli:
+                cli.submit(_save_replacement_account_from_cli_process).result(timeout=10)
+        finally:
+            reconnected.set()
+        with pytest.raises(_LLMProviderError) as error:
+            managed.result(timeout=10)
+        assert error.value.status == 402
+        assert dashboard.result(timeout=10) is None
+    current = cloud_session.saved_entitlement()
+    assert current["organization_id"] == "current-org"
+    assert current["cloud_access_active"] is True
     assert not v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()
