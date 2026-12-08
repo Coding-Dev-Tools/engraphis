@@ -1009,6 +1009,46 @@ def test_capture_without_new_candidates_never_builds_the_embedder(
     assert created == [{"rerank_model": None, "hf_offline": "1"}]
 
 
+def test_capture_prefilter_searches_beyond_50000_newer_rows(tmp_path: Path) -> None:
+    from engraphis.hooks import candidate_content_hash, capture_may_store_new
+
+    db = tmp_path / "capture-history.db"
+    with sqlite3.connect(db) as conn:
+        conn.executescript(
+            "CREATE TABLE workspaces(id TEXT, name TEXT);"
+            "CREATE TABLE memories(workspace_id TEXT, scope TEXT, content TEXT);"
+            "INSERT INTO workspaces VALUES ('ws_1', 'acme');"
+            "INSERT INTO memories VALUES ('ws_1', 'workspace', 'Legacy   decision');"
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<50000)"
+            " INSERT INTO memories SELECT 'ws_1', 'workspace', 'Newer note ' || i FROM n;"
+        )
+    conn.close()
+    old = candidate_content_hash("legacy decision")
+    fresh = candidate_content_hash("unrecorded decision")
+    assert not capture_may_store_new(str(db), [old], workspace="acme", repo=None)
+    assert capture_may_store_new(str(db), [old, fresh], workspace="acme", repo=None)
+
+
+@pytest.mark.parametrize("query", ["", "release handbook schedule"])
+def test_new_repo_briefing_ranks_shared_ancestors_before_applying_k(tmp_path, query):
+    svc = _make_service(tmp_path)
+    try:
+        shared = svc.remember(
+            "Every project records its release schedule in the shared calendar.",
+            workspace="acme", scope="workspace",
+        )
+        handbook = svc.remember(
+            "Release handbook schedule for the documentation project.",
+            workspace="acme", repo="docs", metadata={"proactive": "always"},
+        )
+        scoped = build_session_briefing(svc, workspace="acme", repo="new", query=query, k=1)
+        assert scoped["cited_ids"] == [shared["id"]]
+        workspace = build_session_briefing(svc, workspace="acme", query=query, k=8)
+        assert handbook["id"] in workspace["cited_ids"]
+    finally:
+        svc.close()
+
+
 def test_rejected_passive_capture_is_not_restaged(tmp_path: Path) -> None:
     from engraphis.hooks import candidate_content_hash, capture_may_store_new
 

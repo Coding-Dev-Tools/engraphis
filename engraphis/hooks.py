@@ -40,7 +40,7 @@ BRIEFING_HOOK_NAME = "engraphis-session-briefing"
 CAPTURE_HOOK_NAME = "engraphis-passive-capture"
 LEGACY_CC_SESSION_KEY = "cc-engraphis-session-start"
 HOOK_TIMEOUT_SECONDS = 10
-_MAX_WORKSPACE_HASH_SCAN = 50_000
+_CAPTURE_SCAN_PAGE = 256
 _PREFILTER_BUSY_TIMEOUT_SECONDS = 0.5
 
 # Client -> ((event, subcommand), ...). Cursor's capture event was ``stop`` in an
@@ -433,6 +433,7 @@ def build_session_briefing(
                     reinforce=False,
                     record_receipt=False,
                     include_untrusted=False,
+                    _shared_ancestors_only=True,
                 )
                 memories = list(res.get("memories") or [])
         else:
@@ -441,7 +442,9 @@ def build_session_briefing(
                 memories = list(res.get("memories") or [])
             except ValidationError:
                 if repo:
-                    res = service.recall_proactive(workspace=workspace, repo=None, k=k)
+                    res = service.recall_proactive(
+                        workspace=workspace, repo=None, k=k, _shared_ancestors_only=True
+                    )
                     memories = list(res.get("memories") or [])
                 else:
                     memories = []
@@ -503,42 +506,47 @@ def build_session_briefing(
 
 
 def _scope_content_hashes(
-    conn: Any, ws_id: str, repo_id: Optional[str], *, repo_requested: bool
+    conn: Any, ws_id: str, repo_id: Optional[str], wanted: set[str]
 ) -> set[str]:
-    """Hash every stored row a capture into ``(ws_id, repo)`` could duplicate.
+    """Find candidate hashes in the entire eligible history, including retired rows.
 
-    Retired rows (closed validity or expired) are included on purpose: a candidate a
-    reviewer rejected must not be re-staged on every later turn that repeats it.
+    The store's shared connection materializes each result. Page through it and
+    retain only matching hashes so scratch space is independent of workspace size.
     """
-    if repo_requested and repo_id:
-        cur = conn.execute(
-            "SELECT content FROM memories WHERE workspace_id = ? "
-            "AND (scope = 'workspace' OR (scope = 'repo' AND repo_id = ?)) "
-            "ORDER BY rowid DESC LIMIT ?",
-            (ws_id, repo_id, _MAX_WORKSPACE_HASH_SCAN),
-        )
-    else:
-        # Workspace-wide captures, or a repo with no row yet: workspace-wide memories
-        # are visible from every repo, so they are the only possible collisions.
-        cur = conn.execute(
-            "SELECT content FROM memories WHERE workspace_id = ? "
-            "AND scope = 'workspace' "
-            "ORDER BY rowid DESC LIMIT ?",
-            (ws_id, _MAX_WORKSPACE_HASH_SCAN),
-        )
-    hashes: set[str] = set()
-    try:
-        for row in cur:
-            content = row[0]
+    scope = "workspace_id = ? AND scope = 'workspace'"
+    params = (ws_id,)
+    if repo_id:
+        scope = "workspace_id = ? AND (scope = 'workspace' OR (scope = 'repo' AND repo_id = ?))"
+        params = (ws_id, repo_id)
+    # The first page can use the scope index for small workspaces. For later
+    # pages seek backward from the previous rowid, avoiding repeated scope sorts.
+    columns = "SELECT rowid, content FROM memories"
+    order = " ORDER BY rowid DESC LIMIT ?"
+    sql = f"{columns} WHERE {scope}{order}"
+    page_params = (*params, _CAPTURE_SCAN_PAGE)
+    matches: set[str] = set()
+    while matches != wanted:
+        cur = conn.execute(sql, page_params)
+        try:
+            page = cur.fetchall()
+        finally:
+            cur.close()
+        for _, content in page:
             if content:
-                hashes.add(candidate_content_hash(str(content)))
-    finally:
-        cur.close()
-    return hashes
+                digest = candidate_content_hash(content)
+                if digest in wanted:
+                    matches.add(digest)
+                    if matches == wanted:
+                        return matches
+        if len(page) < _CAPTURE_SCAN_PAGE:
+            break
+        sql = f"{columns} NOT INDEXED WHERE rowid < ? AND {scope}{order}"
+        page_params = (page[-1][0], *params, _CAPTURE_SCAN_PAGE)
+    return matches
 
 
 def _existing_workspace_content_hashes(
-    service: Any, workspace: str, repo: Optional[str] = None
+    service: Any, workspace: str, repo: Optional[str], wanted: set[str]
 ) -> set[str]:
     """Collect normalized content hashes from rows this capture could collide with.
 
@@ -556,7 +564,8 @@ def _existing_workspace_content_hashes(
     if conn is None:
         return set()
     repo_id = service._lookup_repo(ws_id, repo) if repo else None
-    return _scope_content_hashes(conn, ws_id, repo_id, repo_requested=bool(repo))
+    with service.store.read_snapshot():
+        return _scope_content_hashes(conn, ws_id, repo_id, wanted)
 
 
 def capture_may_store_new(
@@ -591,6 +600,7 @@ def capture_may_store_new(
     wanted = set(digests)
     try:
         conn.execute("PRAGMA query_only = 1")
+        conn.execute("BEGIN")
         if workspace and workspace.strip():
             names = [workspace.strip()]
         else:
@@ -616,9 +626,7 @@ def capture_may_store_new(
                     (ws_id, repo, repo, repo),
                 ).fetchone()
                 repo_id = repo_row[0] if repo_row else None
-            if not wanted <= _scope_content_hashes(
-                conn, ws_id, repo_id, repo_requested=bool(repo)
-            ):
+            if _scope_content_hashes(conn, ws_id, repo_id, wanted) != wanted:
                 return True
         return False
     except sqlite3.Error:
@@ -686,7 +694,9 @@ def stage_passive_capture(
             workspace=workspace, repo=repo, extracted=extracted,
             rejected_candidate_count=blocked_count, dry_run=dry_run,
         )
-    existing_hashes = _existing_workspace_content_hashes(service, workspace, repo)
+    existing_hashes = _existing_workspace_content_hashes(
+        service, workspace, repo, {digest for _, digest in candidates}
+    )
 
     stored_ids: list[str] = []
     review_states: list[str] = []
