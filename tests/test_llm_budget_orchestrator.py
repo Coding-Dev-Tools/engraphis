@@ -737,7 +737,7 @@ def test_proactive_context_synthesis_budget_applies_only_to_managed(provider, in
     llm = _CapturingLLM()
     llm.provider = provider
     huge_memories = [{"id": f"mem_{i}", "title": f"Memory {i}", "content": "M" * 1_100} for i in range(24)]
-    summary = "S" * 5_000 if include_handoff else "-----BEGIN PRIVATE KEY-----"
+    summary = "S" * 5_000 if include_handoff else "password=synthetic-handoff-fixture"
     out = build_proactive_context(
         task="T" * 9_500, agent_state="A" * 19_500, memories=huge_memories,
         last_session={"summary": summary, "outcome": "O" * 3_000, "open_threads": ["R" * 400] * 6},
@@ -745,7 +745,7 @@ def test_proactive_context_synthesis_budget_applies_only_to_managed(provider, in
     )
     assert out["synthesized"] is True and len(captured_prompts) == 1 and "[1]" in captured_prompts[0]
     assert ("LAST_SESSION:" in captured_prompts[0]) is include_handoff
-    assert "-----BEGIN PRIVATE KEY-----" not in captured_prompts[0]
+    assert "synthetic-handoff-fixture" not in captured_prompts[0]
     if provider == "managed":
         assert len(captured_prompts[0]) <= 18_000
     else:
