@@ -545,26 +545,26 @@ def prompt_eligible(provenance: object, metadata: object = None) -> bool:
 REMOTE_SAFE_SENSITIVITIES = frozenset({"normal", "sensitive"})
 
 
-def remote_processing_allowed(sensitivity: object, metadata: object = None) -> bool:
-    """Whether a memory's sensitivity labels permit sending its text off this machine.
+def effective_source_sensitivity(sensitivity: object, metadata: object = None) -> str:
+    """Combine current and legacy labels, treating malformed or unknown labels as secret."""
+    if metadata is not None and not isinstance(metadata, Mapping):
+        return "secret"
+    labels = [sensitivity]
+    if isinstance(metadata, Mapping) and "sensitivity" in metadata:
+        labels.append(metadata["sensitivity"])
+    effective = "normal"
+    for label in labels:
+        normalized = label.strip().casefold() if isinstance(label, str) else ""
+        if normalized not in REMOTE_SAFE_SENSITIVITIES:
+            return "secret"
+        if normalized == "sensitive":
+            effective = normalized
+    return effective
 
-    The single policy for every remote (Jev/LLM) boundary. Only an explicit ``normal``
-    or ``sensitive`` label permits remote processing; an empty, NULL or unknown label
-    is treated as ``secret``, matching the sync-export boundary in ``Store``. A legacy
-    ``metadata["sensitivity"]`` label can only restrict: when present it must also be
-    ``normal`` or ``sensitive``.
-    """
-    if (not isinstance(sensitivity, str)
-            or sensitivity.strip().casefold() not in REMOTE_SAFE_SENSITIVITIES):
-        return False
-    if metadata is None:
-        return True
-    if not isinstance(metadata, Mapping):
-        return False
-    if "sensitivity" not in metadata:
-        return True
-    legacy = metadata["sensitivity"]
-    return isinstance(legacy, str) and legacy.strip().casefold() in REMOTE_SAFE_SENSITIVITIES
+
+def remote_processing_allowed(sensitivity: object, metadata: object = None) -> bool:
+    """Require an explicit permitted label before handing source text to a provider."""
+    return effective_source_sensitivity(sensitivity, metadata) in REMOTE_SAFE_SENSITIVITIES
 
 
 def edge_provenance_prompt_eligible(provenance: object) -> bool:

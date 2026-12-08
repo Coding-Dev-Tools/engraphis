@@ -34,8 +34,8 @@ from eval.performance import run as run_performance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-pr357-jev-llm-pipeline-20261205r2.json"
-PUBLIC_OFFLINE_SHA = "b06048e2ebf0cb4cef9555b43c0ffe3fa9d27766ed2efdce9f18528201aebb0e"
+PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-pr357-privacy-integration-20261208.json"
+PUBLIC_OFFLINE_SHA = "f4f509e0c46a7afefcb31acc405ec12ce6e4c19484128db1c16c7e4920285fdd"
 
 
 @pytest.fixture(scope="module")

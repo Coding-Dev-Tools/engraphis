@@ -690,4 +690,3 @@ def test_mcp_conflict_review_and_grounded_forward_params_and_enforce_consent(mon
         assert ok_g["abstained"] is True
     finally:
         svc.close()
-

@@ -35,6 +35,7 @@ from engraphis.core import scoring
 from engraphis.core.interfaces import MemoryRecord, MemoryType, Scope, SearchFilter
 from engraphis.core.poisoning import (
     REVIEW_PENDING,
+    effective_source_sensitivity,
     llm_consolidation_kind,
     pending_llm_consolidation_envelope,
     prompt_eligible,
@@ -720,7 +721,8 @@ def _derived_safety_is_current(
 
     current_sensitivity = derived.sensitivity or "normal"
     expected_sensitivity = max(
-        [current_sensitivity] + [(source.sensitivity or "normal") for source in sources],
+        [effective_source_sensitivity(record.sensitivity, record.metadata)
+         for record in (derived, *sources)],
         key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
     )
     if current_sensitivity != expected_sensitivity:
@@ -1329,7 +1331,8 @@ def _inherit_safety(engine, memory_id: str, sources: list[MemoryRecord]) -> tupl
     if record is None:                          # defensive: nothing to patch
         return "normal", True
     sensitivity = max(
-        [record.sensitivity or "normal"] + [(m.sensitivity or "normal") for m in sources],
+        [effective_source_sensitivity(item.sensitivity, item.metadata)
+         for item in (record, *sources)],
         key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
     )
     provenance = dict(record.provenance or {})

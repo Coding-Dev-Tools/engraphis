@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-pr357-jev-llm-pipeline-20261205r2.json`](docs/benchmark-evidence/offline-fixtures-pr357-jev-llm-pipeline-20261205r2.json) artifact. Its
+[`offline-fixtures-pr357-privacy-integration-20261208.json`](docs/benchmark-evidence/offline-fixtures-pr357-privacy-integration-20261208.json) artifact. Its
 SHA-256 is
-`b06048e2ebf0cb4cef9555b43c0ffe3fa9d27766ed2efdce9f18528201aebb0e`, also recorded in the
+`f4f509e0c46a7afefcb31acc405ec12ce6e4c19484128db1c16c7e4920285fdd`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`82949df28d9ad1f5fad67e3ae496c4e4e2a2ecfa5f03d219ca54478b9ed77bf6`. The artifact defines
+`d3fc0ee3323b9114af2df84b607be826baba35f6e1f2697dfc575d2170a57ca6`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -126,7 +126,7 @@ producer manifest. The evidence does not qualify browser behavior, hosted servic
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr357-jev-llm-pipeline-20261205r2.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr357-privacy-integration-20261208.json
 ```
 
 The earlier release-review predecessors,
@@ -199,13 +199,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr357-jev-llm-pipeline-20261205r2.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr357-privacy-integration-20261208.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr357-jev-llm-pipeline-20261205r2.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr357-privacy-integration-20261208.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).
