@@ -1,6 +1,6 @@
 {
   "schema": "engraphis-mcp-contract/v1",
-  "sha256": "28d771ab036842c47ceeaa51d8332ccab46d2510f38a677e11701428c1d37485",
+  "sha256": "fabbcc4aafb429a3cebcf10198eb9502f36340ab7be4c2935d53bd204f900313",
   "surfaces": {
     "classic": [
       {
@@ -2127,13 +2127,19 @@
         "annotations": {
           "destructiveHint": false,
           "idempotentHint": false,
-          "openWorldHint": false,
+          "openWorldHint": true,
           "readOnlyHint": false,
           "title": "Grounded recall (cited answer, or abstain)"
         },
-        "description": "Answer a question *strictly from* stored memories, with citations \u2014 or abstain.\n\nUnlike ``engraphis_recall`` (which returns memories and leaves synthesis to you),\nthis returns an answer assembled only from the retrieved memories, each claim tied\nto a ``[n]`` citation, and \u2014 crucially \u2014 refuses to answer when nothing in scope\nactually supports the query (``grounded: false``). Use it when you want a grounded,\nnon-hallucinated answer and would rather get \"insufficient evidence\" than a guess.\nThe deterministic default never introduces a claim that is not in a cited memory.\nWhen ``degraded_mode`` is true, its feature-hashing fallback is treated as lexical-only:\nsemantic vector retrieval and semantic cosine support are disabled.\nWith ``synthesize=True``, configured LLM prose is accepted only when citations hold.\nEvery resolved call attempts to append a privacy-safe receipt (including abstentions), and a\ngrounded answer reinforces cited memories. A structurally invalid receipt chain is reported\nin ``receipt_warning`` without turning the completed answer into an API failure.\n\nReturns:\n    str: JSON ``{\"query\",\"grounded\",\"abstained\",\"answer\",\"support\",\"reason\",\n    \"degraded_mode\",\"semantic_support\",\"embedding_mode\",\n    \"synthesized\":false,\"citations\":[{\"n\",\"id\",\"title\",\"content\",\"score\",\"support\",\n    \"provenance\"}]}``. When ``grounded`` is false, ``answer`` is empty and ``reason``\n    explains why (insufficient evidence, or unknown workspace/repo).",
+        "description": "Answer a question *strictly from* stored memories, with citations \u2014 or abstain.\n\nUnlike ``engraphis_recall`` (which returns memories and leaves synthesis to you),\nthis returns an answer assembled only from the retrieved memories, each claim tied\nto a ``[n]`` citation, and \u2014 crucially \u2014 refuses to answer when nothing in scope\nactually supports the query (``grounded: false``). Use it when you want a grounded,\nnon-hallucinated answer and would rather get \"insufficient evidence\" than a guess.\nThe deterministic default never introduces a claim that is not in a cited memory.\nWhen ``degraded_mode`` is true, its feature-hashing fallback is treated as lexical-only:\nsemantic vector retrieval and semantic cosine support are disabled.\nWith ``synthesize=True``, configured LLM prose is accepted only when citations hold.\nA source whose sensitivity does not permit remote processing is never sent to the\nLLM. ``cited_prose`` calls the LLM only with ``allow_remote`` and a public/internal\nclassification, so Jev can verify entailment; otherwise the answer stays extractive.\nEvery resolved call attempts to append a privacy-safe receipt (including abstentions), and a\ngrounded answer reinforces cited memories. A structurally invalid receipt chain is reported\nin ``receipt_warning`` without turning the completed answer into an API failure.\n\nReturns:\n    str: JSON ``{\"query\",\"grounded\",\"abstained\",\"answer\",\"support\",\"reason\",\n    \"degraded_mode\",\"semantic_support\",\"embedding_mode\",\n    \"synthesized\":false,\"citations\":[{\"n\",\"id\",\"title\",\"content\",\"score\",\"support\",\n    \"provenance\"}]}``. When ``grounded`` is false, ``answer`` is empty and ``reason``\n    explains why (insufficient evidence, or unknown workspace/repo).",
         "inputSchema": {
           "properties": {
+            "allow_remote": {
+              "default": false,
+              "description": "Per-call remote consent; requires a data classification.",
+              "title": "Allow Remote",
+              "type": "boolean"
+            },
             "as_of": {
               "anyOf": [
                 {
@@ -2152,6 +2158,20 @@
               "description": "fixed preserves the legacy pool; adaptive is profile-aware and opt-in.",
               "title": "Candidate Depth",
               "type": "string"
+            },
+            "data_classification": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "public or internal; required for remote Jev.",
+              "title": "Data Classification"
             },
             "diagnostics": {
               "default": false,
@@ -2293,6 +2313,13 @@
               "default": null,
               "description": "Optional active session context. Includes that exact session plus its repo/workspace ancestors; requires workspace.",
               "title": "Session Id"
+            },
+            "synthesis_mode": {
+              "default": "strict_extract",
+              "description": "strict_extract copies verbatim cited source units; cited_prose allows concise multi-source prose where every sentence cites [n], accepted only after remote Jev entailment (needs allow_remote).",
+              "pattern": "^(strict_extract|cited_prose)$",
+              "title": "Synthesis Mode",
+              "type": "string"
             },
             "synthesize": {
               "default": false,
@@ -3728,13 +3755,36 @@
         "annotations": {
           "destructiveHint": false,
           "idempotentHint": true,
-          "openWorldHint": false,
+          "openWorldHint": true,
           "readOnlyHint": true,
           "title": "List pending/quarantined/conflicting memories"
         },
-        "description": "List pending, quarantined, and conflicting memories (read-only).\nUse recall_context/get_memory for approved items; discover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden (approved conflicts show excerpts). Returns workspace, counts, and items.",
+        "description": "List pending, quarantined, and conflicting memories (read-only).\nDiscover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden. Returns workspace, counts, and items.",
         "inputSchema": {
           "properties": {
+            "advisory_triage": {
+              "default": false,
+              "description": "Advisory Jev triage.",
+              "type": "boolean"
+            },
+            "allow_remote": {
+              "default": false,
+              "description": "Allow remote Jev triage.",
+              "type": "boolean"
+            },
+            "data_classification": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "'public'|'internal'."
+            },
             "limit": {
               "default": 50,
               "description": "Max total items (1-100).",
@@ -3774,7 +3824,7 @@
           "readOnlyHint": true,
           "title": "Discover an advanced Engraphis capability"
         },
-        "description": "Discover schemas/tokens for advanced ops (retire/forget/correct/pin/erase, why/timeline, code graph, receipts, consolidate, routing, decide).\nCall before execute_read (read) or execute_action (stateful). Returns {actions:[{capability_id,canonical_action,schema_digest,input_schema,side_effect,example}]}.",
+        "description": "Discover schemas/tokens for advanced ops (retire/forget/correct/pin/erase, why/timeline, code graph, receipts, consolidate, decide).\nCall before execute_read or execute_action. Returns {actions:[{capability_id,canonical_action,schema_digest,input_schema,side_effect}]}.",
         "inputSchema": {
           "properties": {
             "category": {
@@ -3818,7 +3868,7 @@
           "readOnlyHint": false,
           "title": "Execute a discovered stateful action"
         },
-        "description": "Run a write/admin/destructive capability from discover_actions.\nUse execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed; do not retry). Returns {canonical_action,result} or E_*.",
+        "description": "Run a write/admin/destructive capability from discover_actions.\nUse execute_read for reads. Enforces schema, auth, and confirm flags; non-idempotent (result_omitted=true means committed; do not retry). Returns {canonical_action,result}.",
         "inputSchema": {
           "properties": {
             "arguments": {
@@ -3894,7 +3944,7 @@
           "readOnlyHint": true,
           "title": "Read one memory's governed record"
         },
-        "description": "Fetch one governed memory by ID (read-only, no reinforce).\nUse recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND or E_VALIDATION if missing/unapproved.",
+        "description": "Fetch one governed memory by ID (read-only, no reinforce).\nUse recall_context to search or conflict_review for unapproved items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND/E_VALIDATION if missing.",
         "inputSchema": {
           "properties": {
             "memory_id": {
@@ -3938,7 +3988,7 @@
           "readOnlyHint": false,
           "title": "Recall compact project context"
         },
-        "description": "Search memory into a cited, token_budget-capped packet (k sets pool).\nUse get_memory by ID or discover_actions+execute_read for full recall/timeline. Logs receipt; allow_remote uses BYOK Jev (local fallback). Returns {context,sources,usage,count}.",
+        "description": "Search memory into a cited, token_budget-capped packet (k sets pool).\nUse get_memory by ID or discover_actions+execute_read for full recall. Logs receipt; allow_remote uses BYOK Jev. Returns {context,sources,usage,count}.",
         "inputSchema": {
           "properties": {
             "allow_remote": {
@@ -4062,7 +4112,7 @@
           "readOnlyHint": false,
           "title": "Remember a durable fact"
         },
-        "description": "Store a durable fact with dedupe and scope routing (no secrets/scratch).\nUse update_memory for metadata or discover 'correct' for content. Matching subject_key+claim_kind supersedes prior facts. Returns {id,stored,op,workspace,review_state,prompt_eligible}.",
+        "description": "Store a durable fact with dedupe and scope routing (no secrets).\nUse update_memory for metadata or discover 'correct' for edits. Matching subject_key+claim_kind supersedes prior facts. Returns {id,stored,op,workspace,review_state}.",
         "inputSchema": {
           "properties": {
             "claim_kind": {
@@ -4274,7 +4324,7 @@
           "readOnlyHint": false,
           "title": "Edit a memory's metadata fields"
         },
-        "description": "Partially edit metadata (title/mtype/importance); omitted fields stay unchanged.\nDiscover 'correct' for content edits; use remember for new facts. Idempotent retries; secrets/empty updates fail E_VALIDATION; provenance/trust immutable. Returns updated record.",
+        "description": "Edit metadata (title/mtype/importance); omitted fields stay unchanged.\nDiscover 'correct' for content edits. Idempotent retries; secrets fail E_VALIDATION; provenance immutable. Returns updated record.",
         "inputSchema": {
           "properties": {
             "actor": {

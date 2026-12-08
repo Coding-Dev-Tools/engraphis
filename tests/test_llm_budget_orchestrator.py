@@ -725,7 +725,8 @@ def test_engine_ingest_gates_auto_managed_without_affecting_explicit_extractors(
 
 
 @pytest.mark.parametrize("provider", ["managed", "openai"])
-def test_proactive_context_synthesis_budget_applies_only_to_managed(provider):
+@pytest.mark.parametrize("include_handoff", [True, False])
+def test_proactive_context_synthesis_budget_applies_only_to_managed(provider, include_handoff):
     captured_prompts: list[str] = []
 
     class _CapturingLLM:
@@ -736,12 +737,15 @@ def test_proactive_context_synthesis_budget_applies_only_to_managed(provider):
     llm = _CapturingLLM()
     llm.provider = provider
     huge_memories = [{"id": f"mem_{i}", "title": f"Memory {i}", "content": "M" * 1_100} for i in range(24)]
+    summary = "S" * 5_000 if include_handoff else "password=synthetic-handoff-fixture"
     out = build_proactive_context(
         task="T" * 9_500, agent_state="A" * 19_500, memories=huge_memories,
-        last_session={"summary": "S" * 5_000, "outcome": "O" * 3_000, "open_threads": ["R" * 400] * 6},
+        last_session={"summary": summary, "outcome": "O" * 3_000, "open_threads": ["R" * 400] * 6},
         llm=llm, synthesize=True,
     )
     assert out["synthesized"] is True and len(captured_prompts) == 1 and "[1]" in captured_prompts[0]
+    assert ("LAST_SESSION:" in captured_prompts[0]) is include_handoff
+    assert "synthetic-handoff-fixture" not in captured_prompts[0]
     if provider == "managed":
         assert len(captured_prompts[0]) <= 18_000
     else:

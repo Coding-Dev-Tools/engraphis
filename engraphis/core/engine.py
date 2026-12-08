@@ -61,6 +61,7 @@ from engraphis.core.poisoning import (
     metadata_is_quarantined,
     pending_llm_extraction_envelope,
     prompt_eligible,
+    remote_processing_allowed,
     provenance_is_approved,
 )
 
@@ -507,6 +508,8 @@ class MemoryEngine:
         allow_automatic_critical_retention: bool = False,
         graph_traversal_policy: Optional[GraphTraversalPolicy] = None,
         query_planner: Optional[QueryPlanner] = None,
+        llm_query_planner: Optional[QueryPlanner] = None,
+        allowance_check: Optional[Callable[[str], bool]] = None,
         code_indexer_factory: Optional[Callable] = None,
         code_language_detector: Optional[Callable] = None,
         code_source_iterator: Optional[Callable] = None,
@@ -526,6 +529,8 @@ class MemoryEngine:
             reranker,
             graph_traversal_policy=graph_traversal_policy,
             query_planner=query_planner,
+            llm_query_planner=llm_query_planner,
+            allowance_check=allowance_check,
         )
         # Memory evolution (A-MEM-style): writing a new note also updates
         # how its neighbors are connected, so the network improves bidirectionally.
@@ -2002,9 +2007,10 @@ class MemoryEngine:
                           allow_supervisor: bool = True) -> tuple[float, float, dict]:
         """Apply an explicit host hint or the optional supervisor.
 
-        Supervision is advisory and bounded: failures preserve today's default
-        ``importance``/``stability`` and ``retain=False`` becomes an ephemeral candidate,
-        never a dropped write.
+        Supervision is advisory and bounded: a supervisor that raises or returns
+        ``None`` (no decision: no consent, backend unavailable, quota, or a sensitivity
+        block) preserves the caller's ``importance`` and the default stability, and
+        ``retain=False`` becomes an ephemeral candidate, never a dropped write.
         """
         raw = metadata.get("retention_supervision")
         decision = None
@@ -2017,7 +2023,8 @@ class MemoryEngine:
                 stability=raw.get("stability"),
                 reason=str(raw.get("reason") or ""),
             )
-        elif allow_supervisor and self.retention_supervisor is not None:
+        elif (allow_supervisor and self.retention_supervisor is not None
+              and remote_processing_allowed("normal", metadata)):
             source = "llm"
             try:
                 decision = self.retention_supervisor.decide(
@@ -2487,9 +2494,14 @@ class MemoryEngine:
         # or transformed into benign-looking derived facts before the write path has a
         # chance to retain it safely for inspection.
         input_poisoning = assess_untrusted_payload(text, metadata=metadata)
+        can_extract = not input_poisoning.quarantined and remote_processing_allowed("normal", metadata)
         active_extractor = self.extractor
         auto_managed_extractor = None
-        if active_extractor is None and self._auto_extractor_factory is not None and not input_poisoning.quarantined:
+        if (
+            active_extractor is None
+            and self._auto_extractor_factory is not None
+            and can_extract
+        ):
             try:
                 auto_managed_extractor = (
                     self._auto_extractor_factory(text) if self._auto_extractor_accepts_text
@@ -2498,7 +2510,7 @@ class MemoryEngine:
                 active_extractor = auto_managed_extractor
             except Exception:
                 auto_managed_extractor = None
-        if active_extractor is not None and not input_poisoning.quarantined:
+        if active_extractor is not None and can_extract:
             try:
                 facts = active_extractor.extract(text)
                 extracted = bool(facts)
@@ -2922,7 +2934,9 @@ class MemoryEngine:
                         max_citations: int = 5, reinforce: bool = True,
                         jev_assisted: bool = False, allow_remote: bool = False,
                         data_classification: Optional[str] = None,
-                        include_retrieval_preview: bool = False):
+                        include_retrieval_preview: bool = False,
+                        synthesis_mode: str = "strict_extract",
+                        decision_backend=None):
         """Recall, then answer *strictly from* what was recalled — with citations and an
         explicit abstain when the evidence is too weak (``core.grounded``). Offline and
         deterministic (extractive answer) unless an ``LLM`` is injected to synthesise
@@ -2933,6 +2947,10 @@ class MemoryEngine:
         abstains. See ``core.grounded`` for the support signal and the security note.
         """
         from engraphis.core import grounded as _grounded
+        if not isinstance(allow_remote, bool):
+            raise ValueError("allow_remote must be a boolean")
+        if allow_remote and data_classification not in ("public", "internal"):
+            raise ValueError("remote grounding requires a public or internal classification")
         flt = self._recall_filter(
             workspace_id=workspace_id, repo_id=repo_id, session_id=session_id,
             scopes=scopes, mtypes=mtypes, as_of=as_of, valid_at=valid_at,
@@ -2949,12 +2967,24 @@ class MemoryEngine:
             planning=planning,
             mtype_limits=mtype_limits,
             jev_assisted=jev_assisted,
-            allow_remote=allow_remote,
+            allow_remote=allow_remote and jev_assisted,
             data_classification=data_classification,
         )
         floor = _grounded.GROUNDED_SUPPORT_FLOOR if min_support is None else min_support
-        answer = _grounded.build_grounded_answer(query, result, self.embedder, llm=llm,
-                                                 min_support=floor, max_citations=max_citations)
+        effective_decision_backend = decision_backend
+        if effective_decision_backend is None and allow_remote:
+            effective_decision_backend = getattr(
+                self.recall_engine.query_planner, "decision_backend", None,
+            )
+        answer = _grounded.build_grounded_answer(
+            query, result, self.embedder, llm=llm,
+            min_support=floor, max_citations=max_citations,
+            synthesis_mode=synthesis_mode,
+            decision_backend=effective_decision_backend,
+            allow_remote=allow_remote,
+            data_classification=data_classification,
+            diagnostics=bool(diagnostics),
+        )
         if include_retrieval_preview:
             # Reuse this call's final candidates so dashboard inspection cannot
             # silently run a second query with different Jev planning or filters.
