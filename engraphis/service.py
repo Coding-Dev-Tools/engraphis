@@ -4235,7 +4235,8 @@ class MemoryService:
                _default_k: int = 8,
                _default_token_budget: Optional[int] = None,
                jev_assisted: bool = False, allow_remote: bool = False,
-               data_classification: Optional[str] = None) -> dict:
+               data_classification: Optional[str] = None,
+               _shared_ancestors_only: bool = False) -> dict:
         """Retrieve the most relevant memories for ``query`` within scope."""
         query = _clean_text(query, field="query", max_chars=MAX_CONTENT_CHARS)
         k_supplied = k is not None
@@ -4365,6 +4366,8 @@ class MemoryService:
             wid, rid, mts, as_of, layers, session_id=sid,
             valid_at=valid_at, known_at=known_at,
         )
+        if _shared_ancestors_only:
+            recall_filter.scopes = [Scope.WORKSPACE, Scope.USER]
         engine_token_budget = token_budget if token_budget_supplied else None
         result = self.engine.recall_engine.recall(
             query,
@@ -5388,7 +5391,7 @@ class MemoryService:
         return {"query": query, "history": [_mem_to_dict(r) for r in recs]}
 
     def recall_proactive(self, *, workspace: str, repo: Optional[str] = None,
-                         k: int = 10) -> dict:
+                         k: int = 10, _shared_ancestors_only: bool = False) -> dict:
         """"What should I know right now" with no query — importance + recency +
         retention, plus the repo's last-session handoff if there is one."""
         wid, rid = self._require_scope(workspace, repo)
@@ -5397,6 +5400,7 @@ class MemoryService:
         user_id = principal["id"] if principal is not None else None
         out = self.engine.recall_proactive(
             workspace_id=wid, repo_id=rid, k=k, user_id=user_id, prompt_only=True,
+            scopes=[Scope.WORKSPACE, Scope.USER] if _shared_ancestors_only else None,
         )
         return {"memories": [_mem_to_dict(r) for r in out["memories"]],
                "last_session": out["last_session"]}
@@ -5457,8 +5461,16 @@ class MemoryService:
         if synthesize:
             try:
                 from engraphis.config import settings
-                from engraphis.llm.client import LLMClient, auto_managed_llm_selected
-                if settings.llm_api_key or auto_managed_llm_selected():
+                from engraphis.llm.client import (
+                    LLMClient,
+                    auto_managed_llm_selected,
+                    managed_cloud_session_configured,
+                )
+                raw_provider = (settings.llm_provider or "openai").strip().lower()
+                if (
+                    (raw_provider == "managed" and managed_cloud_session_configured())
+                    or (raw_provider != "managed" and (settings.llm_api_key or auto_managed_llm_selected()))
+                ):
                     llm = LLMClient()
             except Exception:
                 llm = None
