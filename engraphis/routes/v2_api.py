@@ -3850,20 +3850,21 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str]) 
     return False
 
 
-def _record_authoritative_denial() -> None:
+def _record_authoritative_denial(binding=None) -> None:
     """Settle both persisted entitlement sources after a 401/402/403 cloud answer."""
-    with _CLOUD_CONNECT_LOCK:
-        _settle_authoritative_denial()
+    from engraphis.cloud_session import entitlement_settlement
+
+    with _CLOUD_CONNECT_LOCK, entitlement_settlement(binding) as persist:
+        if persist is not None:
+            _settle_authoritative_denial(persist)
 
 
-def _settle_authoritative_denial() -> None:
+def _settle_authoritative_denial(persist) -> None:
     if not _mark_authoritative_denial(getattr(_REFRESH_CONTEXT, "generation", None)):
         logger.info("entitlement denial for a replaced cloud session discarded")
         return
     try:
-        from engraphis.cloud_session import record_billing_denial
-
-        record_billing_denial()
+        persist()
     except Exception as exc:  # noqa: BLE001 - the in-process guard remains authoritative
         logger.warning(
             "cloud session denial persistence failed (%s)", type(exc).__name__
@@ -3897,8 +3898,9 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
     control = _cloud_control_url()
     if not control:
         return None
+    binding = None
     try:
-        from engraphis.cloud_session import access_for_workspace
+        from engraphis.cloud_session import access_for_workspace, capture_entitlement_revision
         from engraphis.hosted_client import (
             build_pinned_https_opener,
             validate_cloud_base_url,
@@ -3912,14 +3914,10 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
         # re-resolves the host, closing the same DNS-rebinding window every other
         # outbound client in this package closes.
         control = validate_cloud_base_url(control)
-        if deadline is None:
-            access_token, organization_id, _ = access_for_workspace(
-                None, require_compute=False
-            )
-        else:
-            access_token, organization_id, _ = access_for_workspace(
-                None, require_compute=False, deadline=deadline
-            )
+        binding = capture_entitlement_revision()
+        access_token, organization_id, _ = access_for_workspace(
+            None, require_compute=False, deadline=deadline, billing_denial_binding=binding
+        )
     except Exception as exc:  # noqa: BLE001 - offline, lapsed, revoked, invalid
         # A 402 is the control plane's authoritative answer that billing lapsed -- not a
         # transport hiccup. The saved session outranks this cache, so treating it like any
@@ -3930,8 +3928,8 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
         # (cloud_session._refresh_http_error says exactly that). Falling through left
         # ``cloud_access_active`` true and every paid feature ticked on the dashboard
         # forever, which is the same defect 402 was fixed for.
-        if getattr(exc, "status", None) in (401, 402, 403):
-            _record_authoritative_denial()
+        if binding is not None and getattr(exc, "status", None) in (401, 402, 403):
+            _record_authoritative_denial(binding)
         return None
     if not access_token or not organization_id:
         return None
@@ -3986,7 +3984,7 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
             except (OSError, ValueError, http.client.HTTPException):
                 pass
         if status in (401, 402, 403):
-            _record_authoritative_denial()
+            _record_authoritative_denial(binding)
         return None
     except Exception:  # noqa: BLE001 - transport, TLS, and URL failures are all "not now"
         return None
@@ -4028,6 +4026,7 @@ def _fetch_authoritative_entitlement(deadline: Optional[float] = None) -> Option
     # same reason the fields above the fallback are: a control plane that predates them
     # omits them, and the honest answer is then "not a trial", not a refusal to cache.
     resolved.update(_trial_facts(body))
+    _REFRESH_CONTEXT.fetched_revision = binding
     return resolved
 
 
@@ -4088,6 +4087,7 @@ def _run_entitlement_refresh(
     global _entitlement_retry_after
     refreshed = False
     _REFRESH_CONTEXT.generation = generation
+    _REFRESH_CONTEXT.fetched_revision = None
     try:
         fetched = (
             _fetch_authoritative_entitlement() if deadline is None
@@ -4096,8 +4096,12 @@ def _run_entitlement_refresh(
         with _CLOUD_CONNECT_LOCK:
             if generation == _cloud_connect_generation:
                 if fetched is not None:
-                    _write_entitlement_cache(fetched)
-                    refreshed = True
+                    from engraphis.cloud_session import entitlement_settlement
+
+                    with entitlement_settlement(_REFRESH_CONTEXT.fetched_revision) as persist:
+                        if persist is not None:
+                            _write_entitlement_cache(fetched)
+                            refreshed = True
                 else:
                     current = _session_entitlement() or _read_entitlement_cache()
                     refreshed = float(current.get("fetched_at") or 0.0) > before
@@ -4105,6 +4109,7 @@ def _run_entitlement_refresh(
         pass
     finally:
         _REFRESH_CONTEXT.generation = None
+        _REFRESH_CONTEXT.fetched_revision = None
         with _ENTITLEMENT_REFRESH_LOCK:
             if generation != _cloud_connect_generation:
                 pass

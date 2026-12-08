@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-pr354-cloud-connect-20261205.json`](docs/benchmark-evidence/offline-fixtures-pr354-cloud-connect-20261205.json) artifact. Its
+[`offline-fixtures-pr354-credential-bound-connect-20261208.json`](docs/benchmark-evidence/offline-fixtures-pr354-credential-bound-connect-20261208.json) artifact. Its
 SHA-256 is
-`5000412ea5ecebb28d2b461d12c3533ab4571d10c09370925b931aeceea8fbfd`, also recorded in the
+`eab425a6eca9a0e6f6e0abfc7a283cc56589445c269c2fbc48867fb663e39120`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`5363f0d9b2c8562c18306df292dbfc0f913e2fcde9572251d7a5929308f34a1f`. The artifact defines
+`94052197e1d65fa9bdaf00d39b578248c0276621a16293825402bca3931349bf`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -126,7 +126,7 @@ producer manifest. The evidence does not qualify browser behavior, hosted servic
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr354-cloud-connect-20261205.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr354-credential-bound-connect-20261208.json
 ```
 
 The earlier release-review predecessors,
@@ -199,13 +199,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr354-cloud-connect-20261205.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr354-credential-bound-connect-20261208.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr354-cloud-connect-20261205.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr354-credential-bound-connect-20261208.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).

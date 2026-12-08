@@ -286,3 +286,21 @@ def test_a_refresh_overlapping_a_connect_settles_nothing(monkeypatch, connect_me
         assert billing_denials == [True]
         assert cache_settlements and all(cache_settlements)
         assert v2_api._read_entitlement_cache()["plan"] == "pro"
+
+
+def test_denial_from_another_saved_revision_preserves_reconnected_account(monkeypatch):
+    _connect(monkeypatch, pinned_token=False)
+    registration = {"organization_id": "old-org", "refresh_credential": "old-refresh",
+                    "plan": "team", "cloud_access_active": True, "cloud_features": ["team"]}
+    cloud_session.save_bootstrap(registration, control_url=CONTROL_URL)
+
+    def switch_then_deny(*args, **kwargs):
+        # The CLI and other dashboard processes replace the file without moving this generation.
+        cloud_session.save_bootstrap(dict(registration, organization_id="new-org",
+                                          refresh_credential="new-refresh"), control_url=CONTROL_URL)
+        raise cloud_session.CloudSessionError("Subscription inactive", status=402)
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", switch_then_deny)
+    assert v2_api._fetch_authoritative_entitlement() is None
+    assert cloud_session.saved_entitlement()["cloud_access_active"] is True
+    assert not v2_api._AUTHORITATIVE_DENIAL_PENDING.is_set()

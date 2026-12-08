@@ -19,8 +19,9 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Iterator, Optional, Tuple
 from urllib.parse import urlsplit
 
 from engraphis.hosted_client import (
@@ -72,6 +73,42 @@ def _refresh_digest(value: str) -> str:
 
 def _refresh_identity(value: str) -> tuple[str, str]:
     return str(_session_path()), _refresh_digest(value)
+
+
+@dataclass
+class BillingDenialBinding:
+    """Saved credential revision used by one control-plane request."""
+
+    identity: Optional[tuple[str, str]] = None
+
+
+def _entitlement_revision(saved: dict) -> Optional[tuple[str, str]]:
+    direct = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN"))
+    if direct and os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip():
+        persisted = credential_field(saved, "refresh_credential")
+        return str(_session_path()), "direct:" + _refresh_digest(direct) + ":" + _refresh_digest(persisted)
+    refresh = _selected_refresh(saved)
+    return _refresh_identity(refresh) if refresh else None
+
+
+def capture_entitlement_revision() -> BillingDenialBinding:
+    return BillingDenialBinding(_entitlement_revision(_load()))
+
+
+@contextmanager
+def entitlement_settlement(binding: Optional[BillingDenialBinding]) -> Iterator[Optional[Callable[[], bool]]]:
+    """Hold the cross-process refresh lock through a matching entitlement or denial write."""
+    if binding is None:
+        yield record_billing_denial
+        return
+    with _refresh_lock():
+        saved = _load()
+        if binding.identity is None or binding.identity != _entitlement_revision(saved):
+            yield None
+        elif binding.identity[1].startswith("direct:") or not _persisted_refresh_selected(saved):
+            yield lambda: False
+        else:
+            yield lambda: _deny_saved_entitlement(saved)
 
 
 def _refresh_is_unusable(saved: dict, value: str) -> bool:
@@ -673,31 +710,35 @@ def record_billing_denial() -> bool:
         # reconnect.
         with _refresh_lock():
             saved = _load()
-            if not saved:
-                return False
-            already_denied = (
-                saved.get("cloud_access_active") is False
-                and not saved.get("cloud_features")
-            )
-            saved["cloud_access_active"] = False
-            saved["cloud_features"] = []
-            # The last status the server named ("active", "trialing", …) is now known to
-            # contradict this denial, so it must not survive as renderable copy. The trial
-            # facts are *not* invalidated by a lapse -- whether this was a trial, when it
-            # ended, and whether one was consumed are all still true -- and they are what
-            # lets the dashboard say "your free trial ended" rather than the generic
-            # "your subscription lapsed".
-            saved.pop("status", None)
-            saved["entitlement_checked_at"] = time.time()
-            # Inside the lock: a save that lands after release is exactly the race above.
-            _save(saved)
-            return not already_denied
+            return _deny_saved_entitlement(saved)
     except CloudSessionError:
         raise
     except Exception as exc:  # noqa: BLE001 - translate state failures without hiding them
         raise CloudSessionError(
             "The authoritative cloud denial could not be saved locally."
         ) from exc
+
+
+def _deny_saved_entitlement(saved: dict) -> bool:
+    if not saved:
+        return False
+    already_denied = (
+        saved.get("cloud_access_active") is False
+        and not saved.get("cloud_features")
+    )
+    saved["cloud_access_active"] = False
+    saved["cloud_features"] = []
+    # The last status the server named ("active", "trialing", …) is now known to
+    # contradict this denial, so it must not survive as renderable copy. The trial
+    # facts are *not* invalidated by a lapse -- whether this was a trial, when it
+    # ended, and whether one was consumed are all still true -- and they are what
+    # lets the dashboard say "your free trial ended" rather than the generic
+    # "your subscription lapsed".
+    saved.pop("status", None)
+    saved["entitlement_checked_at"] = time.time()
+    # Inside the lock: a save that lands after release is exactly the race above.
+    _save(saved)
+    return not already_denied
 
 
 def text_field(response: dict, key: str, *, max_bytes: int = _MAX_CREDENTIAL_BYTES) -> str:
@@ -1044,6 +1085,7 @@ def configured(*, require_compute: bool = True) -> bool:
 def access_for_workspace(
     workspace_id: Optional[str], *, require_compute: bool = True,
     deadline: Optional[float] = None,
+    billing_denial_binding: Optional[BillingDenialBinding] = None,
 ) -> Tuple[str, str, str]:
     """Return ``(access_token, organization_id, compute_url)`` for a bound workspace.
 
@@ -1102,6 +1144,8 @@ def access_for_workspace(
         # same value and causes one request to fail as a replay.
         saved = _load()
         _check_deadline(deadline)
+        if billing_denial_binding is not None:
+            billing_denial_binding.identity = _entitlement_revision(saved)
         if _selected_refresh_is_invalid(saved):
             raise CloudSessionError("The cloud refresh credential is invalid.", status=409)
         refresh = _selected_refresh(saved)
@@ -1221,4 +1265,6 @@ def access_for_workspace(
                 refresh_unusable=True,
             ) from exc
         _check_deadline(deadline)
+        if billing_denial_binding is not None:
+            billing_denial_binding.identity = _refresh_identity(rotated)
         return access, organization_id, compute
