@@ -22,4 +22,4 @@ codex mcp add engraphis -- engraphis-mcp
 
 1. Record one repository constraint with `engraphis_remember`.
 2. Start a fresh Codex session and query that decision with `engraphis_recall_context`.
-3. Optional: install `"engraphis[all]"` and run `engraphis-dashboard` to inspect stored records and links at `http://127.0.0.1:8700`, or run `engraphis-audit --repo .` (new in the next release after 1.7.14; until then run `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@d33a7034910af0cd8fd8457857ccd1b593d7688e engraphis-audit --repo .`).
+3. Optional: install `"engraphis[all]"` and run `engraphis-dashboard` to inspect stored records and links at `http://127.0.0.1:8700`, or run `engraphis-audit --repo .` (new in the next release after 1.7.14; until then run `uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@8d036cb92f10fd68e26c079bca665af5a422b000 engraphis-audit --repo .`).

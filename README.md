@@ -35,7 +35,7 @@ Want a quick zero-config proof first? `engraphis-audit` is new in the next relea
 
 ```bash
 uvx --from engraphis engraphis-audit   # next release, after 1.7.14
-uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@d33a7034910af0cd8fd8457857ccd1b593d7688e engraphis-audit --repo .   # pinned preview until the next release
+uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@8d036cb92f10fd68e26c079bca665af5a422b000 engraphis-audit --repo .   # pinned preview until the next release
 ```
 
 Or install persistently with `uv tool install "engraphis[mcp]"` or `pipx install "engraphis[mcp]"`.
