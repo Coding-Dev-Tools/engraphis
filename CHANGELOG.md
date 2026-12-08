@@ -5,6 +5,8 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Choose the local sentence-transformers device with `ENGRAPHIS_EMBED_DEVICE` or the `embed_device` factory argument.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.

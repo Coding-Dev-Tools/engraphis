@@ -31,6 +31,83 @@ from engraphis.core.interfaces import Embedder
 LOCAL_MODEL_PREFIX = "local:"
 
 
+_CUDA_DEVICE_RE = re.compile(r"^cuda(?::(\d+))?$")
+
+
+def _cuda_available(device_index: Optional[int] = None) -> bool:
+    """Return True when PyTorch is installed and reports a usable CUDA device."""
+    try:
+        import torch  # pyright: ignore[reportMissingImports]  # lazy: optional dependency
+    except Exception:
+        return False
+    cuda = getattr(torch, "cuda", None)
+    is_available = getattr(cuda, "is_available", None)
+    if not callable(is_available):
+        return False
+    try:
+        if not bool(is_available()):
+            return False
+        if device_index is not None:
+            device_count = getattr(cuda, "device_count", None)
+            if callable(device_count):
+                count = int(device_count())  # type: ignore[arg-type]
+                if not 0 <= device_index < count:
+                    return False
+    except Exception:
+        return False
+    return True
+
+
+def resolve_embed_device(
+    device: Optional[str] = None,
+    *,
+    require_exact: bool = False,
+) -> Optional[str]:
+    """Resolve an optional local embedding device selector (``auto``/``cuda``/``cpu``).
+
+    Returns ``None`` when neither *device* nor ``ENGRAPHIS_EMBED_DEVICE`` is set so
+    the default local CPU/offline loader behavior remains untouched.
+    """
+    raw = (
+        os.environ.get("ENGRAPHIS_EMBED_DEVICE", "").strip()
+        if device is None
+        else str(device).strip()
+    )
+    if not raw:
+        return None
+    normalized = raw.lower()
+    if normalized == "cpu":
+        return "cpu"
+    if normalized == "auto":
+        return "cuda" if _cuda_available() else "cpu"
+    match = _CUDA_DEVICE_RE.fullmatch(normalized)
+    if match is not None:
+        index = int(match.group(1)) if match.group(1) is not None else None
+        if _cuda_available(index):
+            return normalized
+        if require_exact:
+            raise RuntimeError(
+                f"CUDA embedding device '{normalized}' was requested, but PyTorch reports "
+                "no compatible CUDA GPU available; install CUDA-enabled PyTorch or set "
+                "ENGRAPHIS_EMBED_DEVICE=cpu or auto"
+            )
+        logging.getLogger("engraphis").warning(
+            "CUDA embedding device '%s' requested but no compatible CUDA GPU is "
+            "available; falling back to CPU",
+            normalized,
+        )
+        return "cpu"
+    if require_exact:
+        raise ValueError(
+            "ENGRAPHIS_EMBED_DEVICE must be one of: auto, cpu, cuda, or cuda:<index>"
+        )
+    logging.getLogger("engraphis").warning(
+        "ENGRAPHIS_EMBED_DEVICE contains an unsupported value; using default local device "
+        "(supported: auto, cpu, cuda, cuda:<index>)"
+    )
+    return None
+
+
 _IMMUTABLE_COMMIT = re.compile(r"[0-9a-f]{40}\Z")
 
 # The shipped default must retain a durable identity even when a newer loader
@@ -178,6 +255,7 @@ class SentenceTransformerEmbedder:
         revision: Optional[str] = None,
         local_files_only: bool = False,
         require_immutable_models: Optional[bool] = None,
+        device: Optional[str] = None,
     ) -> None:
         validation_source = (
             f"{LOCAL_MODEL_PREFIX}{model_name}"
@@ -189,6 +267,9 @@ class SentenceTransformerEmbedder:
             revision,
             require_immutable_models=require_immutable_models,
             loader="sentence-transformers model",
+        )
+        resolved_device = (
+            resolve_embed_device(device) if device is not None else None
         )
         local_source = is_local_model_source(model_name)
         if not revision and not local_source and model_name in _DEFAULT_MINILM_NAMES:
@@ -203,12 +284,15 @@ class SentenceTransformerEmbedder:
             # local mode.  It still supports both a local model directory and an
             # already-populated sentence-transformers cache.
             kwargs["local_files_only"] = True
+        if resolved_device is not None:
+            kwargs["device"] = resolved_device
         # Keep declared model provenance beside the loaded object.  Benchmark
         # artifacts must be able to distinguish a pinned model from a mutable
         # fallback without inspecting implementation-specific internals.
         self.model_name = model_name
         self.revision = revision
         self.local_files_only = local_files_only
+        self.device = resolved_device
         self.model = SentenceTransformer(model_name, **kwargs)
         local_after = (
             _local_artifact_version(
@@ -289,6 +373,7 @@ def get_embedder(
     revision: Optional[str] = None,
     require_immutable_models: Optional[bool] = None,
     require_exact: bool = False,
+    device: Optional[str] = None,
 ) -> Embedder:
     """Return a semantic model when available, else explicit lexical degradation.
 
@@ -310,6 +395,7 @@ def get_embedder(
             require_immutable_models=require_immutable_models,
             loader="sentence-transformers model",
         )
+        resolved_device = resolve_embed_device(device, require_exact=require_exact)
         has_local_prefix = raw_model_name.startswith(LOCAL_MODEL_PREFIX)
         local_files_only = has_local_prefix or is_local_model_source(raw_model_name)
         resolved_model_name = (
@@ -324,6 +410,8 @@ def get_embedder(
                 "revision": revision,
                 "require_immutable_models": require_immutable_models,
             }
+            if resolved_device is not None:
+                factory_kwargs["device"] = resolved_device
             if local_files_only:
                 factory_kwargs["local_files_only"] = True
             else:
