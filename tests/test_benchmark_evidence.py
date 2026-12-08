@@ -34,8 +34,8 @@ from eval.performance import run as run_performance
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-pr353-integrated-monotonic-clock-20261208.json"
-PUBLIC_OFFLINE_SHA = "d6cab318c59c05a96f2ee687a818873eb923b80bd1fb9f56d1b0dbc60476a4c5"
+PUBLIC_OFFLINE_ARTIFACT = "offline-fixtures-pr353-corrected-history-20261208.json"
+PUBLIC_OFFLINE_SHA = "764a69dc2fb02225005da74dfec7b17ebb232b90b8afd8ba8c55dfe0e1e141b9"
 
 
 @pytest.fixture(scope="module")
