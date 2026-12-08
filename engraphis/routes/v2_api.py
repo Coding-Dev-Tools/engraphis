@@ -4547,7 +4547,6 @@ def _fetch_cloud_usage_json(
         except Exception:
             pass
         if code == 402:
-            _record_authoritative_denial()
             return None, "unauthorized"
         # 401/403 (including llm_insufficient_scope) are credential problems, not billing.
         if code in (401, 403):
@@ -4570,25 +4569,10 @@ def _cloud_allowances_session_fingerprint() -> str:
     """Return a non-secret per-person session fingerprint for allowance cache isolation."""
     from engraphis import cloud_session
 
-    direct_token = os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", "").strip()
-    if direct_token:
-        return "env:" + hashlib.sha256(direct_token.encode("utf-8")).hexdigest()[:16]
-    digest_fn = getattr(cloud_session, "saved_session_digest", None)
-    if callable(digest_fn):
-        try:
-            digest = digest_fn()
-        except Exception:
-            digest = None
-        if isinstance(digest, str) and digest:
-            return "session:" + digest[:16]
-    for prefix, env_name in (
-        ("refresh:", "ENGRAPHIS_CLOUD_REFRESH_CREDENTIAL"),
-        ("state:", "ENGRAPHIS_STATE_DIR"),
-    ):
-        value = os.environ.get(env_name, "").strip()
-        if value:
-            return prefix + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
-    return ""
+    try:
+        return cloud_session.credential_family_fingerprint()
+    except (cloud_session.CloudSessionError, OSError):
+        return ""
 
 
 def _cloud_allowances_cache_key(
@@ -4615,7 +4599,7 @@ def _cloud_allowances_cache_key(
 
 
 def _read_cached_cloud_allowances(cache_key: tuple[str, ...]) -> Optional[dict]:
-    if not cache_key[0] or not cache_key[1]:
+    if not cache_key[0] or not cache_key[1] or not cache_key[4]:
         return None
     now_mono = time.monotonic()
     with _CLOUD_ALLOWANCES_LOCK:
@@ -4678,6 +4662,8 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
 
     with _cloud_allowances_inflight_lock(cache_key):
         before_key = _cloud_allowances_cache_key(plan, access_state)
+        if before_key != cache_key:
+            return _fallback(True, "unavailable")
         if not refresh and (
             cached := _read_cached_cloud_allowances(before_key)
         ) is not None:
@@ -4691,15 +4677,21 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
         before, before_err = _validated_control()
         if not before:
             return _fallback(True, before_err or "unavailable", checked_at)
+        if not before_fp:
+            return _fallback(True, "unavailable", checked_at)
         try:
             access_token, organization_id, _ = cloud_session.access_for_workspace(
                 None, require_compute=False, deadline=deadline,
             )
         except (cloud_session.CloudSessionError, TimeoutError, OSError, ValueError) as exc:
+            if _cloud_allowances_session_fingerprint() != before_fp:
+                return _fallback(True, "unavailable", checked_at)
             exc_status = getattr(exc, "status", None)
             if exc_status in (401, 402, 403):
-                _record_authoritative_denial()
-                access_state = str(hosted_plan_summary().get("access_state") or access_state)
+                with _CLOUD_ALLOWANCES_LOCK:
+                    _CLOUD_ALLOWANCES_CACHE.pop(before_key, None)
+                if exc_status == 402:
+                    access_state = "unauthorized"
                 return _fallback(True, "unauthorized" if exc_status == 402 else "reconnect_required", checked_at)
             if exc_status == 409:
                 # Local session conditions (refresh lock, unsafe or invalid saved session), not
@@ -4708,19 +4700,25 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
             return _fallback(True, "offline", checked_at)
 
         after, after_err = _validated_control()
-        if not after or after != before or not access_token:
+        if (not after or after != before or not access_token
+                or _cloud_allowances_session_fingerprint() != before_fp):
             return _fallback(True, after_err or "unavailable", checked_at)
 
         llm_budget = min(max(0.0, deadline - time.monotonic()) / 2.0, _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
         llm_raw, llm_status = _fetch_cloud_usage_json(after, "/v1/llm/usage", access_token, time.monotonic() + llm_budget)
         if llm_status in ("unauthorized", "reconnect_required"):
             jev_raw, jev_status = None, llm_status
-            access_state = str(hosted_plan_summary().get("access_state") or access_state)
         else:
             jev_deadline = min(deadline, time.monotonic() + _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
             jev_raw, jev_status = _fetch_cloud_usage_json(after, "/v1/jev/usage", access_token, jev_deadline)
-            if jev_status in ("unauthorized", "reconnect_required"):
-                access_state = str(hosted_plan_summary().get("access_state") or access_state)
+
+        if _cloud_allowances_session_fingerprint() != before_fp:
+            return _fallback(True, "unavailable", checked_at)
+        if "unauthorized" in (llm_status, jev_status):
+            access_state = "unauthorized"
+        if {"unauthorized", "reconnect_required"}.intersection((llm_status, jev_status)):
+            with _CLOUD_ALLOWANCES_LOCK:
+                _CLOUD_ALLOWANCES_CACHE.pop(before_key, None)
 
         payload = {
             "connected": True, "plan": plan, "access_state": access_state,
@@ -4734,20 +4732,18 @@ def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
                 default_limit=jev_limit, fallback_status=jev_status if jev_status != "ok" else "unavailable",
             ),
         }
-        after_fp = _cloud_allowances_session_fingerprint()
         resolved_key = (
             str(organization_id or "").strip() or before_key[0],
             after,
             plan,
             access_state,
-            after_fp,
+            before_fp,
         )
         if (
             llm_status == "ok"
             and jev_status == "ok"
             and resolved_key[0]
             and resolved_key[1]
-            and after_fp == before_fp
         ):
             with _CLOUD_ALLOWANCES_LOCK:
                 if _CLOUD_ALLOWANCES_CACHE_GENERATION == before_gen:

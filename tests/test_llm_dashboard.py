@@ -744,7 +744,7 @@ def _setup_connected_allowances(
         "saved_entitlement",
         lambda: {"plan": plan, "status": access_state, "cloud_access_active": True, "organization_id": org_id},
     )
-    monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: session_digest)
+    monkeypatch.setattr(cloud_session, "credential_family_fingerprint", lambda: session_digest)
     monkeypatch.setattr(cloud_session, "credential_bound_control_url", lambda: control_url)
     monkeypatch.setattr(v2_api, "hosted_plan_summary", lambda: {"plan": plan, "access_state": access_state})
     monkeypatch.setattr(hosted_client, "validate_cloud_base_url", lambda url: str(url).rstrip("/"))
@@ -887,7 +887,7 @@ def test_cloud_allowances_session_isolation_toctou_and_402_denial(monkeypatch, t
     client, cloud_session, v2_api = _setup_connected_allowances(monkeypatch, tmp_path)
     real_fetch = v2_api._fetch_cloud_usage_json
     state = {"digest": "aaaa111122223333", "remaining": 80}
-    monkeypatch.setattr(cloud_session, "saved_session_digest", lambda: state["digest"])
+    monkeypatch.setattr(cloud_session, "credential_family_fingerprint", lambda: state["digest"])
 
     def _fake_fetch(control_url: str, path: str, access_token: str, deadline: float):
         if path == "/v1/llm/usage":
@@ -921,7 +921,7 @@ def test_cloud_allowances_session_isolation_toctou_and_402_denial(monkeypatch, t
     assert toctou.status_code == 200 and toctou.json()["llm"]["status"] == "unavailable"
     assert toctou.json()["jev"]["status"] == "unavailable"
 
-    # Real _fetch_cloud_usage_json: HTTP 402 invokes cloud_session.record_billing_denial() and rejects NaN.
+    # A usage response reports its own denial without changing the saved account's grants.
     denied = []
     monkeypatch.setattr(cloud_session, "record_billing_denial", lambda: denied.append(True) or True)
 
@@ -933,7 +933,7 @@ def test_cloud_allowances_session_isolation_toctou_and_402_denial(monkeypatch, t
     payload, status = real_fetch(
         "https://api.engraphis.test", "/v1/llm/usage", "tok_x", time.monotonic() + 5.0
     )
-    assert payload is None and status == "unauthorized" and denied == [True]
+    assert payload is None and status == "unauthorized" and denied == []
 
     class _RespNaN:
         status = 200
@@ -1111,9 +1111,10 @@ def test_cloud_allowances_refreshes_access_state_after_token_denial(monkeypatch)
     monkeypatch.setattr(hosted_client, "validate_cloud_base_url", lambda url: url)
 
     def _deny():
-        state["access_state"] = "unauthorized"
+        pytest.fail("an allowance read changed the saved entitlement")
 
     monkeypatch.setattr(v2_api, "_record_authoritative_denial", _deny)
+    monkeypatch.setattr(v2_api, "_cloud_allowances_session_fingerprint", lambda: "person-a")
 
     monkeypatch.setattr(
         cloud_session,
@@ -1128,8 +1129,8 @@ def test_cloud_allowances_refreshes_access_state_after_token_denial(monkeypatch)
     assert body["llm"]["status"] == "unauthorized"
 
 
-def test_cloud_allowances_skips_cache_write_when_session_changes_midflight(monkeypatch):
-    """If the active session fingerprint changes mid-request, do not poison the new session's cache."""
+@pytest.mark.parametrize("switch_at", ["mint", "usage"])
+def test_cloud_allowances_withholds_replaced_session_results(monkeypatch, switch_at):
     from fastapi import Response
     from engraphis import cloud_session, hosted_client
     from engraphis.routes import v2_api
@@ -1144,17 +1145,18 @@ def test_cloud_allowances_skips_cache_write_when_session_changes_midflight(monke
     monkeypatch.setattr(v2_api, "_cloud_allowances_session_fingerprint", lambda: fp["value"])
 
     def _access(*a, **kw):
-        fp["value"] = "session:user-b"
+        if switch_at == "mint":
+            fp["value"] = "session:user-b"
         return ("tok_a", "org_1", None)
 
     monkeypatch.setattr(cloud_session, "access_for_workspace", _access)
-    monkeypatch.setattr(
-        v2_api,
-        "_fetch_cloud_usage_json",
-        lambda *a, **kw: ({"available": True, "limit": 100, "remaining_requests": 42, "remaining_decisions": 200}, "ok"),
-    )
+    def _usage(*a, **kw):
+        assert switch_at == "usage", "a replaced token was sent to an allowance endpoint"
+        fp["value"] = "session:user-b"
+        return {"available": True, "limit": 100, "remaining_requests": 42}, "ok"
+
+    monkeypatch.setattr(v2_api, "_fetch_cloud_usage_json", _usage)
 
     body = v2_api.get_cloud_allowances(Response(), refresh=True)
-    assert body["llm"]["remaining"] == 42
+    assert body["llm"]["remaining"] is None and body["jev"]["remaining"] is None
     assert len(v2_api._CLOUD_ALLOWANCES_CACHE) == 0
-
