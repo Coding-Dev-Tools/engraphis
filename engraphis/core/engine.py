@@ -11,6 +11,7 @@ backends for production.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -193,6 +194,23 @@ _INTERNAL_DERIVED_GRAPH_KEY = "unverified_derived_graph"
 EXTRACTOR_METADATA_KEYS = frozenset(
     (*GRAPH_HINT_KEYS, "chunking", "llm_extraction", "extraction_fallback")
 )
+def _accepts_positional_argument(func: Optional[Callable[..., Any]]) -> bool:
+    if func is None:
+        return False
+    positional = (
+        inspect.Parameter.POSITIONAL_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.VAR_POSITIONAL,
+    )
+    try:
+        return any(p.kind in positional for p in inspect.signature(func).parameters.values())
+    except (TypeError, ValueError):
+        return False
+
+
+# Content-free reasons an LLM extractor may record when it fell back to its
+# deterministic path; ``input_exceeds_llm_limit`` means the LLM never saw the input.
+_EXTRACTION_FALLBACK_REASONS = frozenset({"provider_or_output_error", "input_exceeds_llm_limit"})
 
 # code↔memory linking (see _CodeSymbolMatcher / _link_memory_to_code)
 CODE_LINK_MAX_LINKS = 200      # per-memory fan-out cap (unchanged behaviour)
@@ -494,7 +512,7 @@ class MemoryEngine:
         code_source_iterator: Optional[Callable] = None,
         code_source_policy: Optional[Callable] = None,
         code_walk_limit_error=RuntimeError,
-        auto_extractor_factory: Optional[Callable[[], Any]] = None,
+        auto_extractor_factory: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.store = store
         self.embedder = embedder
@@ -516,6 +534,9 @@ class MemoryEngine:
         # policy and orchestration, never concrete backend selection.
         self.extractor = extractor
         self._auto_extractor_factory = auto_extractor_factory
+        # Inspected once: a factory that accepts the text can apply a complexity gate
+        # before building an extractor; the zero-argument form stays supported.
+        self._auto_extractor_accepts_text = _accepts_positional_argument(auto_extractor_factory)
         self.graph_extractor = graph_extractor
         self.graph_feeder = graph_feeder
         if graph_extractor is not None and graph_feeder is None:
@@ -2468,13 +2489,12 @@ class MemoryEngine:
         input_poisoning = assess_untrusted_payload(text, metadata=metadata)
         active_extractor = self.extractor
         auto_managed_extractor = None
-        if (
-            active_extractor is None
-            and self._auto_extractor_factory is not None
-            and not input_poisoning.quarantined
-        ):
+        if active_extractor is None and self._auto_extractor_factory is not None and not input_poisoning.quarantined:
             try:
-                auto_managed_extractor = self._auto_extractor_factory()
+                auto_managed_extractor = (
+                    self._auto_extractor_factory(text) if self._auto_extractor_accepts_text
+                    else self._auto_extractor_factory()
+                )
                 active_extractor = auto_managed_extractor
             except Exception:
                 auto_managed_extractor = None
@@ -2487,12 +2507,13 @@ class MemoryEngine:
             finally:
                 if auto_managed_extractor is not None:
                     llm_obj = getattr(auto_managed_extractor, "llm", None)
-                    close = getattr(llm_obj, "close", None)
-                    if callable(close):
-                        try:
-                            close()
-                        except Exception:
-                            pass
+                    if not getattr(llm_obj, "_shared_managed", False):
+                        close = getattr(llm_obj, "close", None)
+                        if callable(close):
+                            try:
+                                close()
+                            except Exception:
+                                pass
         if not facts:
             from engraphis.core.interfaces import ExtractedFact
             facts = [ExtractedFact(content=text)]
@@ -2514,7 +2535,7 @@ class MemoryEngine:
                 reason = str(raw_fallback.get("reason") or "")
                 if (
                     mode in {"llm", "llm_structured"}
-                    and reason == "provider_or_output_error"
+                    and reason in _EXTRACTION_FALLBACK_REASONS
                 ):
                     extracted_metadata["extraction_fallback"] = {
                         "mode": mode,

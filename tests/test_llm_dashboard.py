@@ -373,19 +373,16 @@ def test_managed_llm_client_authenticates_with_rotating_cloud_session(monkeypatc
         "validate_cloud_base_url",
         lambda url: url,
     )
-    monkeypatch.setattr(
-        cloud_session,
-        "access_for_workspace",
-        lambda ws, require_compute=False, deadline=None, billing_denial_binding=None: (
-            "rotating-cloud-token",
-            "org_pro",
-            None,
-        ),
-    )
+    def access(_ws, require_compute=False, deadline=None, _bind_scope=None, billing_denial_binding=None):
+        if _bind_scope:
+            _bind_scope(*cloud_session.saved_session_scope())
+        return "rotating-cloud-token", "org_pro", None
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", access)
 
     captured = {}
 
-    def _fake_post(self, url, body, headers, *, timeout=None):
+    def _fake_post(self, url, body, headers, *, timeout=None, allowance_scope=None):
         captured["url"] = url
         captured["body"] = body
         captured["auth"] = headers.get("Authorization")
@@ -467,11 +464,16 @@ def test_pro_and_team_paid_or_trial_auto_activates_structured_extractor_proactiv
             return "Use PostgreSQL 16 for the billing ledger [1]."
 
     monkeypatch.setattr(llm_client, "LLMClient", _ManagedExtractLLM)
+    # Ingest borrows the pooled background client; inject the same fake there.
+    monkeypatch.setattr(
+        llm_client, "get_shared_managed_llm_client", lambda **_kw: _ManagedExtractLLM()
+    )
     svc = MemoryService.create(str(tmp_path / "auto_trial.db"), embed_model="", extractor="none")
     try:
         assert svc.engine.extractor is None  # No eager credential inspection at create time.
         ingested = svc.ingest(
-            "Team decided to run PostgreSQL 16 for the billing ledger.",
+            "Team decided to run PostgreSQL 16 for the billing ledger. "
+            "All payment schema migrations must be verified in staging before production cutover.",
             workspace="ws_trial",
         )
         assert len(extracted_calls) == 1
@@ -577,7 +579,7 @@ def test_managed_provider_never_sends_byok_api_key_to_cloud(monkeypatch):
 
     captured: dict = {}
 
-    def _fake_managed_auth(self, timeout=None, *, billing_denial_binding=None):
+    def _fake_managed_auth(self, timeout=None, *, expected_scope=None, billing_denial_binding=None):
         return ("cloud-rotating-token", "https://api.engraphis.com/v1/llm")
 
     def _fake_compat(
@@ -590,6 +592,7 @@ def test_managed_provider_never_sends_byok_api_key_to_cloud(monkeypatch):
         *,
         api_key_override=None,
         base_url_override=None,
+        allowance_scope=None,
     ):
         captured["api_key_override"] = api_key_override
         captured["base_url_override"] = base_url_override
@@ -752,7 +755,9 @@ def test_explicit_managed_provider_recovers_from_stale_or_empty_entitlement_cach
 
     calls: list[bool] = []
 
-    def _fake_access(workspace, *, require_compute=True, deadline=None, billing_denial_binding=None):
+    def _fake_access(workspace, *, require_compute=True, deadline=None, billing_denial_binding=None, _bind_scope=None):
+        if _bind_scope is not None:
+            _bind_scope(*cloud_session.saved_session_scope())
         calls.append(require_compute)
         return ("fresh-cloud-token", "org_1", "")
 
@@ -905,11 +910,12 @@ def test_dashboard_http_routes_recover_or_deny_explicit_managed_provider_on_stal
         assert svc.engine.extractor is None
 
         # 3. Live refresh recovery succeeds after paid upgrade and enables extraction.
-        monkeypatch.setattr(
-            cloud_session,
-            "access_for_workspace",
-            lambda *_a, **_kw: ("recovered-token", "org_1", ""),
-        )
+        def recovered_access(*_args, _bind_scope=None, **_kwargs):
+            if _bind_scope is not None:
+                _bind_scope(*cloud_session.saved_session_scope())
+            return "recovered-token", "org_1", ""
+
+        monkeypatch.setattr(cloud_session, "access_for_workspace", recovered_access)
         monkeypatch.setattr(
             real_llm_cls,
             "_chat_openai_compat",
@@ -1060,11 +1066,12 @@ def test_managed_auth_classifies_offline_timeout_401_and_persists_chat_402_denia
     assert denials == []
 
     # 4. Managed chat() HTTP 402 records billing denial so cached entitlement flips inactive.
-    monkeypatch.setattr(
-        cloud_session,
-        "access_for_workspace",
-        lambda *_a, **_kw: ("tok", "org_1", ""),
-    )
+    def allowed_access(*_args, _bind_scope=None, **_kwargs):
+        if _bind_scope is not None:
+            _bind_scope(*cloud_session.saved_session_scope())
+        return "tok", "org_1", ""
+
+    monkeypatch.setattr(cloud_session, "access_for_workspace", allowed_access)
     monkeypatch.setattr(
         llm_client.LLMClient,
         "_chat_openai_compat",

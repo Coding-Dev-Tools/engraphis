@@ -247,11 +247,26 @@ def create_memory_engine(
             )
             query_planner = JevAssistedQueryPlanner(decision_backend=jev_backend)
 
-        def _auto_managed_extractor():
-            from engraphis.llm.client import LLMClient, auto_managed_extractor_allowed
+        def _auto_managed_extractor(text: Optional[str] = None):
+            from engraphis.llm.budget import should_llm_extract
+            from engraphis.llm.client import (
+                auto_managed_extractor_allowed,
+                get_shared_managed_llm_client,
+                managed_admission,
+            )
             if not auto_managed_extractor_allowed():
                 return None
-            return get_extractor("llm_structured", llm=LLMClient(provider="managed"))
+            # Short atomic facts gain nothing from extraction; skip the allowance spend.
+            if text is not None and not should_llm_extract(text)[0]:
+                return None
+            llm = get_shared_managed_llm_client(profile="fast", default_priority="background")
+            # Ingest is background work: keep the interactive reserve, and let the
+            # admission check re-read usage once the rolling window has freed calls.
+            if text is not None and not managed_admission(
+                "background", http=getattr(llm, "_http", None)
+            )[0]:
+                return None
+            return get_extractor("llm_structured", llm=llm)
 
         auto_extractor_factory = (
             None
