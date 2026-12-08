@@ -187,8 +187,7 @@ class EndToEndBehavior(unittest.TestCase):
         with mock.patch.object(self.hook, "MCP_URL", "http://127.0.0.1:9/mcp"):
             with mock.patch.object(self.hook, "session_context",
                                    return_value=("", None)) as fake:
-                with mock.patch.dict(os.environ,
-                                     {"ENGRAPHIS_HOOK_WORKSPACE": "ops"}):
+                with mock.patch.object(os, "environ", {"ENGRAPHIS_HOOK_WORKSPACE": "ops"}):
                     with mock.patch.object(sys, "stdin", io.StringIO(json.dumps({
                         "hook_event_name": "SessionStart",
                         "cwd": "C:/work/engraphis",
@@ -205,7 +204,7 @@ class EndToEndBehavior(unittest.TestCase):
             nested = root / "src"
             nested.mkdir()
             payload = {"hook_event_name": "SessionStart", "cwd": str(nested)}
-            with mock.patch.dict(os.environ, {"ENGRAPHIS_HOOK_WORKSPACE": ""}):
+            with mock.patch.object(os, "environ", {"ENGRAPHIS_HOOK_WORKSPACE": ""}):
                 with mock.patch.object(
                     self.hook, "session_context", return_value=("Saved project fact.", "client-acme")
                 ) as fake:
@@ -229,13 +228,12 @@ class FailOpenBoundaryTests(unittest.TestCase):
         """ENGRAPHIS_HOOK_BUDGET_S=not-a-number must not raise; main()
         uses the default budget so the hook still fails open.
         """
-        with mock.patch.dict(
-            os.environ,
+        with mock.patch.object(
+            os, "environ",
             {
                 "ENGRAPHIS_MCP_URL": "http://127.0.0.1:9/mcp",
                 "ENGRAPHIS_HOOK_BUDGET_S": "not-a-number",
             },
-            clear=False,
         ):
             with mock.patch.object(self.hook, "session_context", return_value=("", None)) as fake:
                 with mock.patch.object(sys, "stdin", mock.MagicMock(read=lambda: "{}")):
@@ -249,13 +247,12 @@ class FailOpenBoundaryTests(unittest.TestCase):
 
     def test_malformed_max_chars_falls_back_to_default(self):
         """ENGRAPHIS_HOOK_MAX_CHARS=not-a-number must not raise."""
-        with mock.patch.dict(
-            os.environ,
+        with mock.patch.object(
+            os, "environ",
             {
                 "ENGRAPHIS_MCP_URL": "http://127.0.0.1:9/mcp",
                 "ENGRAPHIS_HOOK_MAX_CHARS": "also-not-a-number",
             },
-            clear=False,
         ):
             with mock.patch.object(self.hook, "session_context", return_value=("ctx", "default")):
                 with mock.patch.object(sys, "stdin", mock.MagicMock(read=lambda: "{}")):
@@ -345,13 +342,12 @@ class TerseCompressionTests(unittest.TestCase):
     def test_env_prose_lifts_cap(self):
         """ENGRAPHIS_HOOK_FORMAT=prose without ENGRAPHIS_HOOK_MAX_CHARS
         uses the legacy 1500-char cap."""
-        with mock.patch.dict(
-            os.environ,
+        with mock.patch.object(
+            os, "environ",
             {
                 "ENGRAPHIS_MCP_URL": "http://127.0.0.1:9/mcp",
                 "ENGRAPHIS_HOOK_FORMAT": "prose",
             },
-            clear=False,
         ):
             with mock.patch.object(self.hook, "session_context",
                                    return_value=("ctx", "default")):
@@ -364,13 +360,12 @@ class TerseCompressionTests(unittest.TestCase):
 
     def test_env_format_garbage_falls_back_to_terse(self):
         """Unknown format values fall back to terse (fail open)."""
-        with mock.patch.dict(
-            os.environ,
+        with mock.patch.object(
+            os, "environ",
             {
                 "ENGRAPHIS_MCP_URL": "http://127.0.0.1:9/mcp",
                 "ENGRAPHIS_HOOK_FORMAT": "verbose",
             },
-            clear=False,
         ):
             with mock.patch.object(self.hook, "session_context",
                                    return_value=("ctx", "default")):
