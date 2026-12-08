@@ -23,7 +23,7 @@ def _synthetic_provider_clients():
 
 def _parse(env_value: str) -> LLMProviderChain:
     """Helper to parse a provider chain string without polluting real env."""
-    with mock.patch.dict(os.environ, {"ENGRAPHIS_LLM_PROVIDERS": env_value}):
+    with mock.patch.object(os, "environ", {"ENGRAPHIS_LLM_PROVIDERS": env_value}):
         return parse_provider_chain()
 
 
@@ -109,7 +109,7 @@ class TestParseProviderChainFallback:
     """Verify fallback behavior when env var is empty or missing."""
 
     def test_empty_env_returns_default_chain(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with mock.patch.object(os, "environ", {}):
             chain = parse_provider_chain()
         assert len(chain._clients) == 1
 
