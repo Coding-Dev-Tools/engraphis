@@ -5,6 +5,20 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 ## [Unreleased]
 
+- Connect an installation to Engraphis Cloud from the dashboard: **Connect with token** (Manage →
+  Plans & billing, and the Engraphis Cloud preferences card) redeems a pasted device connect token
+  through `POST /api/cloud/connect` (loopback-only unless `ENGRAPHIS_API_TOKEN` is set, then
+  token-authenticated), warns before replacing any configured
+  session, and runs one exchange at a time. Tokens are never read from a URL; a token-shaped
+  fragment or query value is only scrubbed from the address bar.
+- Add `POST /api/license/refresh`, a forced, deadline-bounded entitlement re-check that honours the
+  background refresh's in-flight slot, failure backoff and kill switch and dials at most once per
+  30 seconds per process. The dashboard calls it on focus while hosted access is not live, so a
+  trial started in the account portal unlocks without waiting for the 15-minute refresh.
+- A refresh that overlaps an in-dashboard connect now discards its answer instead of recording
+  the old credential's plan or denial against the new session, and a connect that fails after the
+  token was redeemed says the token was used rather than inviting a retry.
+
 - Add `engraphis-audit` (also `engraphis audit`): a 60-second offline, isolated in-memory check of
   supersession, scope isolation and grounded abstention. Optional `--repo PATH` reports whether a
   usable recent commit subject exists without returning its text; git is resolved from absolute
@@ -17,7 +31,7 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.
 
-- Automatically activate included Engraphis Cloud OpenRouter AI LLM enhancements (up to 100 calls
+- Automatically activate included Engraphis Cloud managed AI LLM enhancements (up to 100 calls
   per person per day) and managed Jev advisory decisions (up to 250 calls per person per day) as
   soon as a paid or trial Pro/Team Cloud session is connected, with zero manual `.env` edits or
   personal API keys.
