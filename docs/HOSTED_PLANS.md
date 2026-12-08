@@ -36,7 +36,7 @@ apply the changes you choose.
 
 Every legitimate Pro user and each eligible Team named seat (including paid viewers) with an active paid or trial entitlement automatically receives up to **100 AI LLM calls per person per day**, free, via Engraphis Cloud's included managed AI LLM. No personal API key is needed and no overage is charged.
 
-Once you connect your client with `engraphis connect --token <CONNECT_TOKEN>`, your Engraphis runtime automatically pairs this 100/day managed AI LLM with the 250/day managed Jev decision allowance for five concrete improvements to your agentic memory system:
+Connect your client with `engraphis connect --token <CONNECT_TOKEN>`, or paste the token into **Connect with token** under Manage > Plans & billing in the dashboard. Your Engraphis runtime automatically pairs this 100/day managed AI LLM with the 250/day managed Jev decision allowance for five concrete improvements to your agentic memory system:
 
 - **Capture distillation and knowledge-graph relations:** Ingested session notes and documents are distilled into clean atomic facts, entities, keywords, and knowledge-graph relations (`llm_structured`) so later recalls are sharper without manual tagging.
 - **Cited proactive briefings and grounded Q&A:** `engraphis_proactive_context(synthesize=True)` and `engraphis_grounded_recall(synthesize=True)` produce concise, citation-verified summaries drawn directly from your local memories.
@@ -64,7 +64,8 @@ Version 1.7.9 was published on October 1, 2026. Upgrade the Python environment t
 and restart that host. See the [1.7.9 upgrade and release checklist](RELEASE_1_7_9.md).
 Installing a new client does not enable a deployment whose managed service is disabled; the hosted control service enables it with its provider key.
 
-Once you connect a paid or trial Pro/Team account with `engraphis connect`, both managed Jev (up
+Once you connect a paid or trial Pro/Team account with `engraphis connect` or the dashboard's
+**Connect with token** button, both managed Jev (up
 to 250 calls per person per day) and included managed AI LLM (up to 100 calls per person per
 day) activate automatically when `ENGRAPHIS_DECISION_BACKEND` and `ENGRAPHIS_EXTRACTOR` are unset.
 To pin managed routing explicitly in `~/.engraphis/config.env` and verify both live allowances in
@@ -73,6 +74,12 @@ one non-interactive command:
 ```bash
 engraphis connect --token <CONNECT_TOKEN> --enable-managed-jev --enable-managed-llm --verify
 ```
+
+The dashboard connect accepts a token only when you type or paste it into that dialog; it never
+redeems a token carried in a link and clears one from the address bar. On a connected installation
+whose hosted access is not live, returning to the dashboard tab asks Engraphis Cloud for the current plan
+(`POST /api/license/refresh`, at most once per 30 seconds per process), so a trial or subscription
+started in the account portal unlocks without a restart.
 
 The client refreshes its saved session and sends only to that session's
 bound control origin. `auto` chooses this managed route when configured; it never silently

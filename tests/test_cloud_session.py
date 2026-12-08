@@ -84,11 +84,47 @@ def test_direct_access_token_path_never_reads_refresh_state(monkeypatch) -> None
         "_load",
         lambda: (_ for _ in ()).throw(AssertionError("refresh state must not be read")),
     )
-    assert cloud_session.access_for_workspace("ws") == (
+    binding = cloud_session.BillingDenialBinding()
+    assert cloud_session.access_for_workspace("ws", billing_denial_binding=binding) == (
         "direct-token",
         "org_direct",
         "https://compute.example.test",
     )
+    assert cloud_session.record_billing_denial(binding=binding) is False
+
+
+@pytest.mark.parametrize("refresh_denied", [False, True])
+@pytest.mark.parametrize("reconnected", [False, True])
+def test_managed_denial_only_changes_the_session_used_by_the_request(
+    monkeypatch, refresh_denied, reconnected,
+) -> None:
+    monkeypatch.delenv("ENGRAPHIS_CLOUD_ACCESS_TOKEN", raising=False)
+    saved = {
+        "organization_id": "fixture-org",
+        "control_url": "https://control.example.test",
+        "refresh_credential": "original-fixture",
+        "plan": "team",
+        "cloud_access_active": True,
+    }
+    cloud_session._save(saved)
+    monkeypatch.setattr(cloud_session, "_reachable_cloud_base_url", lambda url: url)
+
+    def refresh(*args, **kwargs):
+        if refresh_denied:
+            raise cloud_session.CloudSessionError("fixture denial", status=402)
+        return {"access_token": "fixture-access", "refresh_credential": "rotated-fixture"}
+
+    monkeypatch.setattr(cloud_session, "_post_refresh", refresh)
+    binding = cloud_session.BillingDenialBinding()
+    if refresh_denied:
+        with pytest.raises(cloud_session.CloudSessionError, match="fixture denial"):
+            cloud_session.access_for_workspace(None, require_compute=False, billing_denial_binding=binding)
+    else:
+        cloud_session.access_for_workspace(None, require_compute=False, billing_denial_binding=binding)
+    if reconnected:
+        cloud_session._save({**saved, "refresh_credential": "reconnected-fixture"})
+    assert cloud_session.record_billing_denial(binding=binding) is (not reconnected)
+    assert cloud_session._load()["cloud_access_active"] is reconnected
 
 
 def test_environment_refresh_honors_explicit_device_subject(monkeypatch) -> None:

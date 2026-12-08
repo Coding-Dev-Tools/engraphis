@@ -94,14 +94,14 @@ interpretation and do not count as additional benchmark-quality gains.
 ### Public numeric evidence registry
 
 Every exact public aggregate retained below comes from the checked-in, public-safe
-[`offline-fixtures-pr355-session-bound-allowances-20261208.json`](docs/benchmark-evidence/offline-fixtures-pr355-session-bound-allowances-20261208.json) artifact. Its
+[`offline-fixtures-pr355-stacked-account-allowances-20261208.json`](docs/benchmark-evidence/offline-fixtures-pr355-stacked-account-allowances-20261208.json) artifact. Its
 SHA-256 is
-`15e8a0adb7798093b060baf7c7ff43973354f43938a91ed100b91c6310fa0f24`, also recorded in the
+`6aecbaaaa66f6022974577e5fc4259ff8f163a3ec11a54199f7ceb1c5b7ab03d`, also recorded in the
 adjacent `.sha256` file. The artifact contains no raw questions, answers, prompts, customer data,
 or per-record content fingerprints.
 
 The fixture-suite digest is
-`cf5fb43eb18bd506df7db7951d5e8cbaa4520c14528211131233ad705440ce49`. The artifact defines
+`b11a298703f8cc6c3e6534532de20ad1bb319569ed1a3dac941ccd0dfdf19de2`. The artifact defines
 the digest algorithm and records the SHA-256 of every suite and dataset file. Each evidence ID
 also binds its exact command through `sha256(UTF-8 exact command)`:
 
@@ -126,7 +126,7 @@ producer manifest. The evidence does not qualify browser behavior, hosted servic
 external models, or provider billing. The registered artifact was produced with:
 
 ```bash
-python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr355-session-bound-allowances-20261208.json
+python -m scripts.export_offline_evidence --output docs/benchmark-evidence/offline-fixtures-pr355-stacked-account-allowances-20261208.json
 ```
 
 The earlier release-review predecessors,
@@ -199,13 +199,13 @@ grounded checks in separate panels; provider billing and MCP transport are not m
 the SVG and matching PNG with:
 
 ```bash
-python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr355-session-bound-allowances-20261208.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
+python scripts/render_benchmark_report.py --report docs/benchmark-evidence/offline-fixtures-pr355-stacked-account-allowances-20261208.json --output docs/images/context-efficiency.svg --png-output docs/images/context-efficiency.png
 ```
 
 The companion examples are also generated from that artifact with:
 
 ```bash
-python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr355-session-bound-allowances-20261208.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
+python -m scripts.render_benchmark_examples --report docs/benchmark-evidence/offline-fixtures-pr355-stacked-account-allowances-20261208.json --output docs/images/evidence-backed-agent-examples.svg --png-output docs/images/evidence-backed-agent-examples.png
 ```
 The historical-to-executable mapping is in
 [`docs/BENCHMARK_CHANGE_COVERAGE.md`](docs/BENCHMARK_CHANGE_COVERAGE.md).

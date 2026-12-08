@@ -4297,3 +4297,48 @@ for (const cadenceMinutes of [15, 90]) {
     expect(errors).toEqual([]);
   });
 }
+
+
+test('replacing the cloud account clears old personal allowances before loading the new totals', async ({ page }) => {
+  const active = { ...license(), plan: 'pro', access_state: 'active', cloud_access_active: true };
+  await mockApi(page, { license: active });
+  let expired = false;
+  let switched = false;
+  await page.route('**/api/license*', route => route.fulfill({
+    json: expired && !switched ? { ...active, access_state: 'inactive', cloud_access_active: false } : active,
+  }));
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/cloud/connect', async route => {
+    switched = true;
+    await route.fulfill({ json: { license: active } });
+  });
+  await page.route('**/api/v2/cloud/allowances*', async route => {
+    const remaining = switched ? 37 : 81;
+    if (expired) await pending;
+    await route.fulfill({ json: {
+      connected: true, plan: 'pro', access_state: 'active', checked_at: 1,
+      llm: { available: true, status: 'active', remaining, limit: 100 },
+      jev: { available: true, status: 'active', remaining, limit: 250 },
+    } });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('tab', { name: 'Plans & billing' }).click();
+  const card = page.locator('#cloud-allowances-card');
+  await expect(card).toContainText('81 / 100');
+  // Access lapses while the old quota is still displayed. Reopening Plans
+  // enables account replacement and starts a quota read that has yet to return.
+  expired = true;
+  await page.getByRole('tab', { name: 'Workspaces', exact: true }).click();
+  await page.getByRole('tab', { name: 'Plans & billing' }).click();
+  await page.getByRole('button', { name: 'Connect with token', exact: true }).first().click();
+  try {
+    await answerActionDialog(page, { fields: { token: 'engr_ct_offline_browser_fixture' } });
+    await expect(card).not.toContainText('81 / 100');
+  } finally {
+    release();
+  }
+  await expect(card).toContainText('37 / 100');
+});
