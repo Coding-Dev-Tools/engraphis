@@ -156,6 +156,10 @@ explicit remote-consent requirements described for the Smart context tool above.
 an explicit `normal` or `sensitive` is ever sent to synthesis in either mode; otherwise the answer
 stays extractive and `advisory_support.synthesis_entailment.fallback_reason` says why.
 
+Grounded synthesis checks each cited chunk's sensitivity, including legacy labels in its
+metadata. A restrictive label on the chunk still applies when the recall projection marks
+the source as normal.
+
 Trust boundary: normal local-agent memory creation is prompt-visible immediately after validation;
 it does not require owner approval. The default `agent` source covers `engraphis_remember`,
 `engraphis_ingest`, and dashboard intent writes. External sources remain `pending` regardless of

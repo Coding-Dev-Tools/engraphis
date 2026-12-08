@@ -598,7 +598,8 @@ def build_grounded_answer(query: str, result: RecallResult, embedder, *,
         # label does not permit remote processing (missing/unknown labels included)
         # never reaches it, in either mode; and cited_prose is only worth a call when
         # its mandatory Jev entailment check can actually run.
-        if not _remote_sources_allowed(citations, source_metadata=source_metadata):
+        # Public citations omit the chunk-level sensitivity and legacy metadata.
+        if not _remote_sources_allowed([chunk for chunk, _ in ranked], source_metadata):
             synthesis_block = "secret_source_blocked"
         elif mode == "cited_prose" and not _entailment_available(
                 decision_backend, allow_remote, data_classification):

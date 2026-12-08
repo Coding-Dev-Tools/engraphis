@@ -5,6 +5,7 @@ import math
 import sys
 import types
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -629,6 +630,41 @@ def test_synthesis_llm_never_receives_a_non_remote_safe_source(mode, labels):
     assert llm_calls == [] and jev_calls == []
     assert ans.grounded and not ans.synthesized and "PostgreSQL 16" in ans.answer
     assert ans.advisory_support["synthesis_entailment"]["fallback_reason"] == "secret_source_blocked"
+
+
+@pytest.mark.parametrize("mode", ["strict_extract", "cited_prose"])
+@pytest.mark.parametrize("chunk_labels", [
+    {"sensitivity": "secret"},
+    {"sensitivity": "normal", "metadata": {"sensitivity": "restricted"}},
+])
+def test_grounded_synthesis_checks_chunk_labels_on_cited_sources(mode, chunk_labels):
+    result = _recall_fixture(["Primary database is PostgreSQL 16."])
+    result.chunks[0].update(chunk_labels)
+    model, adviser = Mock(), Mock(is_available=True)
+    answer = build_grounded_answer(
+        "primary database", result, _embedder(0.9), llm=model, synthesis_mode=mode,
+        decision_backend=adviser, allow_remote=True, data_classification="internal",
+    )
+    model.complete.assert_not_called()
+    adviser.verify_grounded_support_result.assert_not_called()
+    assert answer.grounded and not answer.synthesized
+    assert answer.advisory_support["synthesis_entailment"]["fallback_reason"] == "secret_source_blocked"
+    assert not {"sensitivity", "metadata"}.intersection(answer.citations[0])
+
+
+def test_grounded_synthesis_accepts_cited_legacy_chunk_label():
+    result = _recall_fixture(["Primary database is PostgreSQL 16.", "Secondary backups run nightly."])
+    result.source_metadata.clear()
+    result.chunks[0]["sensitivity"] = "normal"
+    result.chunks[1]["sensitivity"] = "secret"
+    model = Mock()
+    model.complete.return_value = ""
+    answer = build_grounded_answer(
+        "primary database", result, _embedder([0.9, 0.5]), max_citations=1, llm=model,
+    )
+    model.complete.assert_called_once()
+    assert [citation["id"] for citation in answer.citations] == ["m1"]
+    assert "Secondary backups" not in str(model.complete.call_args)
 
 
 def test_source_safety_projection_treats_missing_and_legacy_labels_as_secret():
