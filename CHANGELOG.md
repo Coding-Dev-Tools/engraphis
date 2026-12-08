@@ -46,6 +46,8 @@ All notable changes to Engraphis are documented here. Format loosely follows
 
 - Choose the local sentence-transformers device with `ENGRAPHIS_EMBED_DEVICE` or the `embed_device` factory argument.
 
+- Fix auto-timestamped supersessions, corrections, promotions, merges and closures on coarse wall clocks (Windows ~15.6 ms ticks): wait a bounded time for the next tick instead of persisting or rejecting an empty validity interval.
+
 ## [1.7.14] - 2026-11-23
 
 Candidate package version: **1.7.14**. Publication and hosted-service qualification remain separate.
