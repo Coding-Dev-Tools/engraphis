@@ -49,6 +49,7 @@ def test_refresh_rotates_saved_credential_and_binds_client_workspace(monkeypatch
         }
 
     monkeypatch.setattr(cloud_session, "_post_refresh", refresh)
+    family = cloud_session.credential_family_fingerprint()
     result = cloud_session.access_for_workspace("ws_client_1")
     assert result == (
         "short-lived-access",
@@ -62,6 +63,15 @@ def test_refresh_rotates_saved_credential_and_binds_client_workspace(monkeypatch
         "member",
     )]
     assert writes[0]["refresh_credential"] == "rotated-refresh"
+    saved.update(writes[0])
+    assert family and cloud_session.credential_family_fingerprint() == family
+    cloud_session.save_bootstrap(
+        {"refresh_credential": "new-member-refresh", "organization_id": "org_1"},
+        control_url="https://control.example.test",
+    )
+    saved.clear()
+    saved.update(writes[-1])
+    assert cloud_session.credential_family_fingerprint() != family
 
 
 def test_direct_access_token_path_never_reads_refresh_state(monkeypatch) -> None:

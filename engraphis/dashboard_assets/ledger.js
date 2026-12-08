@@ -72,6 +72,7 @@
     scopedControllers: Object.create(null),
     syncStatus: null,
     license: null,
+    cloudAllowances: null,
     releaseVersion: '',
     embedder: null,
     booted: false,
@@ -849,6 +850,9 @@
     if (!license) return;
     licenseEpoch += 1;
     state.license = license;
+    state.cloudAllowances = null;
+    renderCloudAllowances(null);
+    void loadCloudAllowances();
     updatePlanBadge();
     renderSidebarCta();
     renderCloudAccountSettings();
@@ -6836,7 +6840,7 @@
       'Growth, retention, decay and entity Analytics',
       'Auto Consolidation with hosted retention policies',
       'Auto Dreaming with reviewable managed proposals',
-      'Included OpenRouter AI LLM: up to 100 calls per person per day',
+      'Included Managed AI LLM: up to 100 calls per person per day',
       'Managed Jev decisions: up to 250 calls per person per day',
       'Private account and billing support',
     ],
@@ -7038,6 +7042,179 @@
     if (access === 'active') target.append(node('p', 'plan-support', 'Thank you for supporting Engraphis. Your subscription funds hosted infrastructure and ongoing development.'));
   }
 
+  function formatAllowanceTile(bucket, unitLabel, defaultLimit) {
+    // A first-load failure renders with no data at all; never dereference a missing bucket.
+    bucket = bucket || {};
+    const limit = bucket.limit !== null && bucket.limit !== undefined && bucket.limit !== ''
+      && Number.isFinite(Number(bucket.limit)) && Number(bucket.limit) >= 0
+      ? Number(bucket.limit)
+      : defaultLimit;
+    const hasRemaining = bucket.remaining !== null && bucket.remaining !== undefined
+      && Number.isFinite(Number(bucket.remaining));
+    if (bucket.available && hasRemaining) {
+      const remaining = Math.max(0, Number(bucket.remaining));
+      return {
+        value: `${remaining.toLocaleString()} / ${limit.toLocaleString()} ${unitLabel} left today`,
+        meta: remaining === 0
+          ? 'Daily allowance reached. Local deterministic fallback stays active with zero overage.'
+          : 'Active automatically through your connected Engraphis Cloud session. No API key needed.',
+      };
+    }
+    const status = text(bucket.status);
+    if (status === 'exhausted') {
+      return {
+        value: `0 / ${limit.toLocaleString()} ${unitLabel} left today`,
+        meta: 'Daily allowance reached. Local deterministic fallback stays active with zero overage.',
+      };
+    }
+    if (status === 'offline') {
+      return {
+        value: `Quota unavailable (${limit.toLocaleString()} / day limit)`,
+        meta: 'Engraphis Cloud could not be reached right now. Local processing remains active.',
+      };
+    }
+    if (status === 'unavailable') {
+      return {
+        value: `Quota unavailable (${limit.toLocaleString()} / day limit)`,
+        meta: 'The live allowance is not available right now. Local processing remains active.',
+      };
+    }
+    if (status === 'not_supported') {
+      return {
+        value: `Live quota not reported (${limit.toLocaleString()} / day limit)`,
+        meta: 'This Engraphis Cloud server does not report live allowances yet. Local processing remains active.',
+      };
+    }
+    if (status === 'not_configured') {
+      return {
+        value: `Not enabled on this deployment (${limit.toLocaleString()} / day limit)`,
+        meta: 'This managed service is not enabled on this Engraphis Cloud deployment. Local processing remains active.',
+      };
+    }
+    if (status === 'reconnect_required') {
+      return {
+        value: `Reconnect Engraphis Cloud (up to ${limit.toLocaleString()} / day)`,
+        meta: 'Engraphis Cloud did not accept this connection. Run engraphis connect again to restore managed allowances. Local memories stay usable.',
+      };
+    }
+    if (status === 'trial_expired' || status === 'lapsed' || status === 'unauthorized') {
+      return {
+        value: `Paused (up to ${limit.toLocaleString()} / day on active Pro & Team)`,
+        meta: 'Renew or subscribe in the account portal to restore managed allowances. Local memories stay usable.',
+      };
+    }
+    return {
+      value: `Up to ${limit.toLocaleString()} ${unitLabel} / person / day`,
+      meta: 'Included automatically on Pro and Team (paid or free trial) with zero API key setup.',
+    };
+  }
+
+  let cloudAllowancesRefreshInFlight = 0;
+
+  function renderCloudAllowances(data, error = null) {
+    const body = byId('cloud-allowances-body');
+    const settingsSummary = byId('settings-allowances-summary');
+    if (!data && !error) {
+      const loading = 'Checking included daily AI allowances…';
+      if (body) body.replaceChildren(empty(loading));
+      if (settingsSummary) settingsSummary.textContent = loading;
+      return;
+    }
+    const connected = Boolean(data && data.connected);
+    const llmInfo = formatAllowanceTile(data && data.llm, 'AI LLM calls', 100);
+    const jevInfo = formatAllowanceTile(data && data.jev, 'Jev decision calls', 250);
+
+    if (body) {
+      body.replaceChildren();
+      if (error && !data) {
+        body.append(empty(error.status === 404
+          ? 'Live quota check is not available on this Engraphis server. Update Engraphis to see live allowances; local processing is unaffected.'
+          : `Live quota check unavailable: ${error.message}`));
+      } else {
+        const grid = node('div', 'cloud-allowances-grid');
+        [
+          { label: 'Included Managed AI LLM', info: llmInfo },
+          { label: 'Managed Jev Decisions', info: jevInfo },
+        ].forEach(({ label, info }) => {
+          const tile = node('div', 'cloud-allowance-tile');
+          tile.append(
+            node('span', 'cloud-allowance-label', label),
+            node('strong', 'cloud-allowance-value', info.value),
+            node('p', 'cloud-allowance-meta', info.meta),
+          );
+          grid.append(tile);
+        });
+        body.append(grid);
+        if (!connected) {
+          body.append(node(
+            'p',
+            'automation-policy-note',
+            'Connect a Pro or Team account (paid or free trial) with engraphis connect to activate both daily allowances automatically with zero overage charges.',
+          ));
+        } else if (data && data.checked_at) {
+          body.append(node(
+            'p',
+            'automation-policy-note',
+            `Live allowance status · checked ${relative(data.checked_at)}${data.cached ? ' (cached)' : ''}. Per-person rolling 24-hour allowance; never charged for overage.`,
+          ));
+        }
+        if (error) {
+          body.append(node(
+            'p',
+            'form-error',
+            `Could not refresh live quota: ${error.message || 'request failed'}. Showing last loaded status.`,
+          ));
+        }
+      }
+    }
+
+    if (settingsSummary) {
+      settingsSummary.replaceChildren();
+      if (error && !data) {
+        settingsSummary.append(node('span', '', 'Included daily allowances: up to 100 AI LLM + 250 Jev calls/day on Pro and Team.'));
+      } else if (connected) {
+        settingsSummary.append(
+          node('strong', '', 'Today’s Included AI Memory Allowances'),
+          node('div', '', `${llmInfo.value} · ${jevInfo.value}`),
+        );
+        if (error) {
+          settingsSummary.append(node('div', 'form-error', `Refresh failed: ${error.message || 'request failed'}.`));
+        }
+      } else {
+        settingsSummary.append(
+          node('strong', '', 'Included AI Memory Intelligence (Pro & Team)'),
+          node('div', '', 'Up to 100 managed AI LLM calls/day + 250 managed Jev calls/day automatically on connect, with zero API key setup and automatic local fallback.'),
+        );
+      }
+    }
+  }
+
+  async function loadCloudAllowances({ refresh = false } = {}) {
+    const request = beginScopedRequest('cloud-allowances');
+    const refreshButton = byId('cloud-allowances-refresh');
+    if (refresh) {
+      cloudAllowancesRefreshInFlight += 1;
+      if (refreshButton) refreshButton.disabled = true;
+    }
+    try {
+      const suffix = refresh ? '?refresh=true' : '';
+      const data = await api(`/v2/cloud/allowances${suffix}`, { signal: request.signal });
+      if (!isCurrentScopedRequest(request)) return;
+      state.cloudAllowances = data;
+      renderCloudAllowances(data);
+    } catch (error) {
+      if (!isCurrentScopedRequest(request)) return;
+      renderCloudAllowances(state.cloudAllowances, error);
+    } finally {
+      if (refresh) {
+        cloudAllowancesRefreshInFlight = Math.max(0, cloudAllowancesRefreshInFlight - 1);
+        if (refreshButton) {
+          refreshButton.disabled = cloudAllowancesRefreshInFlight > 0;
+        }
+      }
+    }
+  }
+
   async function loadPlans() {
     const request = beginScopedRequest('plans');
     let failure = null;
@@ -7054,6 +7231,7 @@
     renderSidebarCta();
     renderLicenseStatus(failure ? null : state.license, failure);
     renderPlans();
+    void loadCloudAllowances();
   }
 
   function llmSnippet(provider, model, keySet) {
@@ -7193,6 +7371,7 @@
       renderSidebarCta();
     } catch (_) {}
     renderCloudAccountSettings();
+    void loadCloudAllowances();
     try {
       renderLlmSettings(await api('/llm/status'));
     } catch (error) {
@@ -8025,6 +8204,10 @@
     byId(id).addEventListener('change', invalidateConsolidationReview);
   });
   byId('billing-select').addEventListener('change', renderPlans);
+  const cloudAllowancesRefresh = byId('cloud-allowances-refresh');
+  if (cloudAllowancesRefresh) {
+    cloudAllowancesRefresh.addEventListener('click', () => { void loadCloudAllowances({ refresh: true }); });
+  }
   byId('sidebar-theme-select').addEventListener('change', event => applyTheme(event.target.value));
   byId('connection-retry').addEventListener('click', () => { void retryConnection(); });
   byId('embedder-recheck').addEventListener('click', () => { void recheckEmbedder(); });

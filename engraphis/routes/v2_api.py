@@ -15,6 +15,7 @@ import hmac
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -3725,6 +3726,7 @@ def _write_entitlement_cache(entitlement: dict) -> bool:
             "trial_consumed": bool(entitlement.get("trial_consumed")),
             "trial_ends_at": float(entitlement.get("trial_ends_at") or 0.0),
         }, sort_keys=True, separators=(",", ":")), harden_parent=True)
+        _clear_cloud_allowances_cache()
         return True
     except Exception:  # noqa: BLE001 - losing the cache write must not surface anywhere
         logger.debug("entitlement cache write skipped")
@@ -3753,6 +3755,7 @@ def _deny_entitlement_cache() -> bool:
     """
 
     try:
+        _clear_cloud_allowances_cache()
         cached = _read_entitlement_cache()
         if not cached:
             return True
@@ -3882,6 +3885,7 @@ def _clear_superseded_denial(known_source: str, observed_digest: Optional[str], 
         ):
             _AUTHORITATIVE_DENIAL_PENDING.clear()
             _authoritative_denial_at = 0.0
+            _clear_cloud_allowances_cache()
             return True
     return False
 
@@ -3926,6 +3930,7 @@ def _settle_authoritative_denial(persist) -> None:
     if not _mark_authoritative_denial(getattr(_REFRESH_CONTEXT, "generation", None)):
         logger.info("entitlement denial for a replaced cloud session discarded")
         return
+    _clear_cloud_allowances_cache()
     try:
         persist()
     except Exception as exc:  # noqa: BLE001 - the in-process guard remains authoritative
@@ -4572,6 +4577,407 @@ def get_license():
         # configured as distinct pages it is the Pro checkout wearing a neutral name.
         "account_url": licensing.account_url(),
     }
+
+
+_CLOUD_ALLOWANCES_CACHE_TTL_SECONDS = 60.0
+_CLOUD_ALLOWANCES_TIMEOUT_SECONDS = 5.0
+_CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS = 2.5
+_CLOUD_ALLOWANCES_MAX_BYTES = 64 * 1024
+_CLOUD_ALLOWANCES_CACHE_MAX_ENTRIES = 16
+_CLOUD_ALLOWANCES_LOCK = threading.Lock()
+_CLOUD_ALLOWANCES_CACHE: dict[tuple[str, ...], dict] = {}
+_CLOUD_ALLOWANCES_CACHE_GENERATION = 0
+_CLOUD_ALLOWANCES_INFLIGHT_LOCKS: dict[tuple[str, ...], threading.Lock] = {}
+_CLOUD_ALLOWANCES_VENDOR_RE = re.compile(r"openrouter", re.IGNORECASE)
+
+
+class _CloudAllowancesNoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _clear_cloud_allowances_cache() -> None:
+    """Clear the process-local Cloud allowance cache (tests, denials, and reconnects)."""
+    global _CLOUD_ALLOWANCES_CACHE_GENERATION
+    with _CLOUD_ALLOWANCES_LOCK:
+        _CLOUD_ALLOWANCES_CACHE.clear()
+        _CLOUD_ALLOWANCES_CACHE_GENERATION += 1
+
+
+def _cloud_allowances_inflight_lock(key: tuple[str, ...]) -> threading.Lock:
+    with _CLOUD_ALLOWANCES_LOCK:
+        if len(_CLOUD_ALLOWANCES_INFLIGHT_LOCKS) >= _CLOUD_ALLOWANCES_CACHE_MAX_ENTRIES * 2:
+            for existing in [k for k, lk in _CLOUD_ALLOWANCES_INFLIGHT_LOCKS.items() if not lk.locked()]:
+                _CLOUD_ALLOWANCES_INFLIGHT_LOCKS.pop(existing, None)
+        return _CLOUD_ALLOWANCES_INFLIGHT_LOCKS.setdefault(key, threading.Lock())
+
+
+def _reject_allowance_json_constant(token: str):
+    raise ValueError(f"unsupported JSON constant: {token}")
+
+
+def _sanitize_allowance_text(value: object, *, max_len: int = 120) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = _CLOUD_ALLOWANCES_VENDOR_RE.sub("managed AI", value).strip()
+    return cleaned[:max_len] if cleaned else None
+
+
+def _nonneg_allowance_int(value: object) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _select_allowance_daily_window(windows: object) -> Optional[dict]:
+    if not isinstance(windows, list):
+        return None
+    for entry in windows:
+        if isinstance(entry, dict) and entry.get("seconds") == 86400:
+            return entry
+    if len(windows) == 1 and isinstance(windows[0], dict) and "seconds" not in windows[0]:
+        return windows[0]
+    return None
+
+
+def _first_present(mapping: dict, *keys: str) -> object:
+    for key in keys:
+        if (value := mapping.get(key)) is not None:
+            return value
+    return None
+
+
+# Server-provided ``availability_reason`` values mapped to dedicated dashboard statuses.
+# Unknown reasons keep the generic status so a new server code never mislabels a bucket.
+_ALLOWANCE_REASON_STATUS = {
+    "not_configured": "not_configured",
+    "rolling_allowance_exhausted": "exhausted",
+}
+
+
+def _default_allowance_bucket(default_limit: int, status: str) -> dict:
+    return {
+        "available": False, "remaining": None, "limit": default_limit,
+        "used": None, "resets_at": None, "window_seconds": 86400, "status": status,
+    }
+
+
+def _normalize_allowance_bucket(
+    payload: Optional[dict], *, remaining_key: str, used_key: str,
+    default_limit: int, fallback_status: str = "unavailable",
+) -> dict:
+    if not isinstance(payload, dict):
+        return _default_allowance_bucket(default_limit, fallback_status)
+    avail_raw = payload.get("available")
+    available = bool(avail_raw) if isinstance(avail_raw, bool) else False
+    window = _select_allowance_daily_window(payload.get("windows"))
+    sources = (window, payload) if window is not None else (payload,)
+    source = sources[0]
+
+    remaining = next(
+        (v for src in sources for k in (remaining_key, "remaining")
+         if (v := _nonneg_allowance_int(src.get(k))) is not None),
+        None,
+    )
+    limit = next(
+        (v for src in sources if (v := _nonneg_allowance_int(src.get("limit"))) is not None),
+        default_limit,
+    )
+    used = next(
+        (v for k in (used_key, "used") if (v := _nonneg_allowance_int(source.get(k))) is not None),
+        max(0, limit - remaining) if remaining is not None else None,
+    )
+    resets_raw = next(
+        (v for src in sources
+         if (v := _first_present(src, "resets_at", "reset_at", "next_release_at")) is not None),
+        None,
+    )
+    if isinstance(resets_raw, (int, float)) and not isinstance(resets_raw, bool) and math.isfinite(resets_raw):
+        resets_at: object = resets_raw
+    else:
+        resets_at = _sanitize_allowance_text(resets_raw, max_len=64)
+
+    window_seconds = _nonneg_allowance_int(source.get("seconds")) or 86400
+    if available:
+        status = "exhausted" if remaining == 0 else "available"
+    else:
+        explicit_status = _sanitize_allowance_text(payload.get("status"), max_len=48)
+        reason = payload.get("availability_reason")
+        reason_status = _ALLOWANCE_REASON_STATUS.get(reason) if isinstance(reason, str) else None
+        if reason_status:
+            status = reason_status
+        elif explicit_status:
+            status = explicit_status
+        elif remaining == 0 and fallback_status == "unavailable":
+            status = "exhausted"
+        else:
+            status = fallback_status
+    return {
+        "available": available, "remaining": remaining, "limit": limit, "used": used,
+        "resets_at": resets_at, "window_seconds": window_seconds, "status": status,
+    }
+
+
+def _fetch_cloud_usage_json(
+    validated_control: str, path: str, access_token: str, deadline: float,
+) -> tuple[Optional[dict], str]:
+    """Fetch a read-only usage endpoint from the credential-bound Cloud control origin."""
+    from engraphis import __version__ as current_version
+    from engraphis.hosted_client import _is_loopback_host, build_pinned_https_opener
+    from engraphis.http_deadline import deadline_handlers, read_response, remaining_time
+
+    endpoint_deadline = min(deadline, time.monotonic() + _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
+    req = urllib.request.Request(
+        validated_control.rstrip("/") + path,
+        headers={
+            "Accept": "application/json",
+            "Authorization": "Bearer " + access_token,
+            "User-Agent": "Engraphis/%s (+https://engraphis.com)" % current_version,
+        },
+        method="GET",
+    )
+    loopback_only = _is_loopback_host(urlsplit(validated_control).hostname or "")
+    handlers: list[urllib.request.BaseHandler] = [
+        _CloudAllowancesNoRedirect(),
+        *deadline_handlers(endpoint_deadline, loopback_only=loopback_only),
+    ]
+    if loopback_only:
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = build_pinned_https_opener(*handlers)
+    try:
+        timeout_budget = min(remaining_time(endpoint_deadline), _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
+        with opener.open(req, timeout=timeout_budget) as resp:
+            if getattr(resp, "status", 200) != 200:
+                return None, "unavailable"
+            raw = read_response(resp, endpoint_deadline, max_bytes=_CLOUD_ALLOWANCES_MAX_BYTES)
+    except urllib.error.HTTPError as exc:
+        code = exc.code
+        try:
+            exc.close()
+        except Exception:
+            pass
+        if code == 402:
+            return None, "unauthorized"
+        # 401/403 (including llm_insufficient_scope) are credential problems, not billing.
+        if code in (401, 403):
+            return None, "reconnect_required"
+        # An older Cloud without this usage endpoint answers 404; it is reachable.
+        return (None, "not_supported") if code == 404 else (None, "unavailable")
+    except (OSError, ValueError, TimeoutError, http.client.HTTPException):
+        return None, "offline"
+
+    if len(raw) > _CLOUD_ALLOWANCES_MAX_BYTES:
+        return None, "unavailable"
+    try:
+        payload = json.loads(raw.decode("utf-8"), parse_constant=_reject_allowance_json_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "unavailable"
+    return (payload, "ok") if isinstance(payload, dict) else (None, "unavailable")
+
+
+def _cloud_allowances_session_fingerprint() -> str:
+    """Return a non-secret per-person session fingerprint for allowance cache isolation."""
+    from engraphis import cloud_session
+
+    try:
+        return cloud_session.credential_family_fingerprint()
+    except (cloud_session.CloudSessionError, OSError):
+        return ""
+
+
+def _cloud_allowances_cache_key(
+    plan: str = "", access_state: str = "", *,
+    organization_id: Optional[str] = None, control_url: Optional[str] = None,
+) -> tuple[str, str, str, str, str]:
+    from engraphis import cloud_session
+
+    org = str(organization_id or "").strip()
+    if not org:
+        try:
+            ent = cloud_session.saved_entitlement() or {}
+        except Exception:
+            ent = {}
+        org = str(ent.get("organization_id") or os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "") or "").strip()
+    if control_url is None:
+        try:
+            control = str(cloud_session.credential_bound_control_url() or "").strip().rstrip("/")
+        except Exception:
+            control = ""
+    else:
+        control = str(control_url).strip().rstrip("/")
+    return (org, control, plan, access_state, _cloud_allowances_session_fingerprint())
+
+
+def _read_cached_cloud_allowances(cache_key: tuple[str, ...]) -> Optional[dict]:
+    if not cache_key[0] or not cache_key[1] or not cache_key[4]:
+        return None
+    now_mono = time.monotonic()
+    with _CLOUD_ALLOWANCES_LOCK:
+        entry = _CLOUD_ALLOWANCES_CACHE.get(cache_key)
+        if entry is not None and (now_mono - entry["monotonic"]) < _CLOUD_ALLOWANCES_CACHE_TTL_SECONDS:
+            result = json.loads(json.dumps(entry["payload"]))
+            result["cached"] = True
+            return result
+    return None
+
+
+@router.get("/v2/cloud/allowances")
+def get_cloud_allowances(response: Response, refresh: bool = Query(False)):
+    """Return live included daily AI LLM (100/day) and Jev (250/day) allowances.
+
+    Offline or unconnected installations return immediately with zero network calls.
+    Active Pro/Team sessions query the credential-bound control plane with a bounded
+    deadline, cache healthy responses for 60s per session/org, and strip vendor names.
+    """
+    from engraphis import cloud_session
+    from engraphis.hosted_client import CloudUrlUnresolved, validate_cloud_base_url
+
+    deadline = time.monotonic() + _CLOUD_ALLOWANCES_TIMEOUT_SECONDS
+    response.headers["Cache-Control"] = "no-store"
+    included = _entitlements.included_services()
+    llm_limit = int((included.get("managed_llm") or {}).get("calls_per_person_per_day") or 100)
+    jev_limit = int((included.get("managed_jev") or {}).get("calls_per_person_per_day") or 250)
+    summary = hosted_plan_summary()
+    plan = str(summary.get("plan") or "local")
+    access_state = str(summary.get("access_state") or "inactive")
+
+    def _fallback(connected: bool, status: str, checked_at: float = 0.0) -> dict:
+        return {
+            "connected": connected, "plan": plan, "access_state": access_state,
+            "cached": False, "checked_at": checked_at,
+            "llm": _default_allowance_bucket(llm_limit, status),
+            "jev": _default_allowance_bucket(jev_limit, status),
+        }
+
+    def _validated_control() -> tuple[str, str]:
+        try:
+            raw = cloud_session.credential_bound_control_url()
+            return (validate_cloud_base_url(raw).rstrip("/"), "") if raw else ("", "unavailable")
+        except CloudUrlUnresolved:
+            return "", "offline"
+        except (cloud_session.CloudSessionError, ValueError):
+            return "", "unavailable"
+
+    try:
+        is_configured = cloud_session.configured(require_compute=False)
+    except Exception:
+        is_configured = False
+    if not is_configured:
+        return _fallback(False, "not_connected")
+    if access_state not in ("active", "trial"):
+        return _fallback(True, access_state)
+
+    cache_key = _cloud_allowances_cache_key(plan, access_state)
+    if not refresh and (cached := _read_cached_cloud_allowances(cache_key)) is not None:
+        return cached
+
+    inflight = _cloud_allowances_inflight_lock(cache_key)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not inflight.acquire(timeout=remaining):
+        return _fallback(True, "unavailable")
+    try:
+        before_key = _cloud_allowances_cache_key(plan, access_state)
+        if before_key != cache_key:
+            return _fallback(True, "unavailable")
+        if not refresh and (
+            cached := _read_cached_cloud_allowances(before_key)
+        ) is not None:
+            return cached
+        before_fp = before_key[4]
+        with _CLOUD_ALLOWANCES_LOCK:
+            before_gen = _CLOUD_ALLOWANCES_CACHE_GENERATION
+
+        checked_at = time.time()
+        before, before_err = _validated_control()
+        if not before:
+            return _fallback(True, before_err or "unavailable", checked_at)
+        if not before_fp:
+            return _fallback(True, "unavailable", checked_at)
+        binding = cloud_session.BillingDenialBinding()
+        try:
+            access_token, organization_id, _ = cloud_session.access_for_workspace(
+                None, require_compute=False, deadline=deadline, billing_denial_binding=binding,
+            )
+        except (cloud_session.CloudSessionError, TimeoutError, OSError, ValueError) as exc:
+            exc_status = getattr(exc, "status", None)
+            if _cloud_allowances_session_fingerprint() != before_fp:
+                # A revoked refresh credential disappears before its 401/403 reaches
+                # this route. Distinguish its own retirement from an account switch.
+                if exc_status not in (401, 403) or binding.retired_family_fingerprint != before_fp:
+                    return _fallback(True, "unavailable", checked_at)
+                try:
+                    with cloud_session.entitlement_settlement(binding, deadline=deadline) as current:
+                        if current is None:
+                            return _fallback(True, "unavailable", checked_at)
+                except (cloud_session.CloudSessionError, OSError):
+                    return _fallback(True, "unavailable", checked_at)
+            if exc_status in (401, 402, 403):
+                with _CLOUD_ALLOWANCES_LOCK:
+                    _CLOUD_ALLOWANCES_CACHE.pop(before_key, None)
+                if exc_status == 402:
+                    access_state = "unauthorized"
+                return _fallback(True, "unauthorized" if exc_status == 402 else "reconnect_required", checked_at)
+            if exc_status == 409:
+                # Local session conditions (refresh lock, unsafe or invalid saved session), not
+                # a network failure; "could not be reached" would be wrong.
+                return _fallback(True, "unavailable", checked_at)
+            return _fallback(True, "offline", checked_at)
+
+        after, after_err = _validated_control()
+        if (not after or after != before or not access_token
+                or _cloud_allowances_session_fingerprint() != before_fp):
+            return _fallback(True, after_err or "unavailable", checked_at)
+
+        llm_budget = min(max(0.0, deadline - time.monotonic()) / 2.0, _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
+        llm_raw, llm_status = _fetch_cloud_usage_json(after, "/v1/llm/usage", access_token, time.monotonic() + llm_budget)
+        if llm_status in ("unauthorized", "reconnect_required"):
+            jev_raw, jev_status = None, llm_status
+        else:
+            jev_deadline = min(deadline, time.monotonic() + _CLOUD_ALLOWANCES_PER_ENDPOINT_TIMEOUT_SECONDS)
+            jev_raw, jev_status = _fetch_cloud_usage_json(after, "/v1/jev/usage", access_token, jev_deadline)
+
+        if _cloud_allowances_session_fingerprint() != before_fp:
+            return _fallback(True, "unavailable", checked_at)
+        if "unauthorized" in (llm_status, jev_status):
+            access_state = "unauthorized"
+        if {"unauthorized", "reconnect_required"}.intersection((llm_status, jev_status)):
+            with _CLOUD_ALLOWANCES_LOCK:
+                _CLOUD_ALLOWANCES_CACHE.pop(before_key, None)
+
+        payload = {
+            "connected": True, "plan": plan, "access_state": access_state,
+            "cached": False, "checked_at": checked_at,
+            "llm": _normalize_allowance_bucket(
+                llm_raw, remaining_key="remaining_requests", used_key="requests_used",
+                default_limit=llm_limit, fallback_status=llm_status if llm_status != "ok" else "unavailable",
+            ),
+            "jev": _normalize_allowance_bucket(
+                jev_raw, remaining_key="remaining_decisions", used_key="decisions_used",
+                default_limit=jev_limit, fallback_status=jev_status if jev_status != "ok" else "unavailable",
+            ),
+        }
+        resolved_key = (
+            str(organization_id or "").strip() or before_key[0],
+            after,
+            plan,
+            access_state,
+            before_fp,
+        )
+        if (
+            llm_status == "ok"
+            and jev_status == "ok"
+            and resolved_key[0]
+            and resolved_key[1]
+        ):
+            with _CLOUD_ALLOWANCES_LOCK:
+                if _CLOUD_ALLOWANCES_CACHE_GENERATION == before_gen:
+                    if len(_CLOUD_ALLOWANCES_CACHE) >= _CLOUD_ALLOWANCES_CACHE_MAX_ENTRIES:
+                        _CLOUD_ALLOWANCES_CACHE.clear()
+                    _CLOUD_ALLOWANCES_CACHE[resolved_key] = {
+                        "monotonic": time.monotonic(),
+                        "payload": json.loads(json.dumps(payload)),
+                    }
+        return payload
+    finally:
+        inflight.release()
 
 
 @router.post("/license/refresh")

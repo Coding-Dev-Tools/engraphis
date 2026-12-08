@@ -80,6 +80,7 @@ class BillingDenialBinding:
     """Credential revision used by one managed or dashboard request."""
 
     identity: Optional[tuple[str, str]] = None
+    retired_family_fingerprint: str = ""
 
     def matches(self, saved: dict) -> bool:
         return self.identity is not None and self.identity == _entitlement_revision(
@@ -831,6 +832,21 @@ def _selected_refresh(saved: dict) -> str:
     return credential_text(os.environ.get("ENGRAPHIS_CLOUD_REFRESH_CREDENTIAL", ""))
 
 
+def _refresh_family_digest(saved: dict, refresh: str) -> str:
+    previous = text_field(saved, "refresh_family_digest") if _persisted_refresh_selected(saved) else ""
+    return previous or _refresh_digest(refresh)
+
+
+def credential_family_fingerprint() -> str:
+    """Identify the active session across rotations, including legacy saved sessions."""
+    direct = credential_text(os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN"))
+    if direct and os.environ.get("ENGRAPHIS_CLOUD_ORGANIZATION_ID", "").strip():
+        return "access:" + _refresh_digest(direct)
+    saved = _load()
+    refresh = _selected_refresh(saved)
+    return "refresh:" + _refresh_family_digest(saved, refresh) if refresh else ""
+
+
 def _selected_refresh_is_invalid(saved: dict) -> bool:
     if _persisted_refresh_selected(saved):
         return bool(saved.get("refresh_credential")) and not credential_text(
@@ -1140,6 +1156,7 @@ def access_for_workspace(
     previous_revision = billing_denial_binding.identity if billing_denial_binding is not None else None
     if billing_denial_binding is not None:
         billing_denial_binding.identity = None
+        billing_denial_binding.retired_family_fingerprint = ""
     _check_deadline(deadline)
     raw_direct_token = os.environ.get("ENGRAPHIS_CLOUD_ACCESS_TOKEN", "")
     direct_token = credential_text(raw_direct_token)
@@ -1228,6 +1245,7 @@ def access_for_workspace(
                 if (billing_denial_binding is not None and exc.status in {401, 403}
                         and _persisted_refresh_selected(saved)):
                     billing_denial_binding.identity = _entitlement_revision(updated, retired=True)
+                    billing_denial_binding.retired_family_fingerprint = "refresh:" + _refresh_family_digest(saved, refresh)
             raise
         # Same untrusted-provider boundary as ``save_bootstrap``: a non-string credential
         # would otherwise be stored as its ``repr`` and submitted on the next refresh.
@@ -1269,6 +1287,7 @@ def access_for_workspace(
             "compute_url": compute,
             "organization_id": organization_id,
             "refresh_credential": rotated,
+            "refresh_family_digest": _refresh_family_digest(saved, refresh),
             "refresh_expires_at": text_field(body, "refresh_expires_at"),
             "token_subject": response_subject,
         })
