@@ -730,3 +730,43 @@ def test_stepped_remember_many_exhausted_budget_fails_closed_and_rolls_back(
         assert count == 0  # the whole batch rolled back
     finally:
         eng.close()
+
+
+def test_sensitive_write_and_batch_supersession_share_the_clock(tmp_path, monkeypatch, stepped_clock):
+    from types import SimpleNamespace
+
+    from engraphis.service import MemoryService
+
+    engine, workspace, repo = _new_engine(tmp_path)
+    try:
+        clock = stepped_clock()
+        initial, replacement = _pairs(1)
+
+        def unexpected_processor(*args, **kwargs):
+            pytest.fail("the sensitive write invoked an optional processor")
+
+        with monkeypatch.context() as sensitive:
+            sensitive.setattr(engine.embedder, "embed", unexpected_processor)
+            sensitive.setattr(engine, "retention_supervisor", SimpleNamespace(decide=unexpected_processor))
+            stored = MemoryService(engine).remember(
+                initial.content, workspace="acme", repo="api", scope="repo",
+                subject_key=initial.subject_key, claim_kind=initial.claim_kind,
+                resolve_conflicts=False, _sensitivity="sensitive", _local_cli_operator=True,
+            )
+
+        assert stored["op"] == "add"
+        assert not clock.sleeps
+        updated, = engine.remember_many(
+            [replacement], workspace_id=workspace, repo_id=repo, scope=Scope.REPO,
+        )
+        assert updated["op"] == "invalidate"
+        old = engine.store.get_memory(stored["id"])
+        new = engine.store.get_memory(updated["id"])
+        assert old is not None and new is not None
+        assert old.sensitivity == "sensitive"
+        assert old.valid_from is not None and old.valid_to is not None
+        assert old.valid_from < old.valid_to == new.valid_from
+        assert new.valid_from == new.ingested_at == clock.now()
+        assert len(clock.sleeps) == clock.sleeps_per_tick
+    finally:
+        engine.close()
