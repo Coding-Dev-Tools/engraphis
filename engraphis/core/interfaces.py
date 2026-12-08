@@ -1062,9 +1062,13 @@ class Extractor(Protocol):
 
 @runtime_checkable
 class RetentionSupervisor(Protocol):
-    """Optional host-controlled importance/retention classifier."""
+    """Optional host-controlled importance/retention classifier.
+
+    ``None`` means "no decision": the engine keeps the caller's importance and the
+    default stability, exactly as when no supervisor is configured.
+    """
     def decide(self, content: str, *, title: str = "", mtype: MemoryType,
-               metadata: Optional[dict] = None) -> RetentionDecision: ...
+               metadata: Optional[dict] = None) -> Optional[RetentionDecision]: ...
 
 
 @runtime_checkable

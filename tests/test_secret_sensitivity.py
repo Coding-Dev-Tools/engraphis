@@ -367,7 +367,7 @@ def test_recall_source_metadata_projects_the_effective_secret_label():
     assert _source_safety_metadata(team)["local_embedding_only"] is True
     assert _source_safety_metadata(secret)["sensitivity"] == "secret"
     assert _source_safety_metadata(legacy)["sensitivity"] == "secret"
-    assert "sensitivity" not in _source_safety_metadata(normal)
+    assert _source_safety_metadata(normal) == {"sensitivity": "normal"}
 
 
 def test_support_scores_scores_masked_sources_lexically_under_a_remote_embedder():

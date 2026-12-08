@@ -1118,7 +1118,8 @@ def engraphis_recall_context(
     name="engraphis_recall_grounded",
     annotations={"title": "Grounded recall (cited answer, or abstain)",
                  "readOnlyHint": False, "destructiveHint": False,
-                 "idempotentHint": False, "openWorldHint": False},
+                 # allow_remote may reach a remote Jev endpoint for entailment.
+                 "idempotentHint": False, "openWorldHint": True},
 )
 def engraphis_recall_grounded(
     query: Annotated[str, Field(description="The question to answer from memory, in natural "
@@ -1170,6 +1171,15 @@ def engraphis_recall_grounded(
                     "Omits packed context whole and reduces citation bodies; source references "
                     "are preserved when the budget can hold them. Minimum 2; None means no cap.",
         ge=2, le=1_000_000)] = None,
+    synthesis_mode: Annotated[str, Field(
+        description="strict_extract copies verbatim cited source units; cited_prose allows "
+                    "concise multi-source prose where every sentence cites [n], accepted only "
+                    "after remote Jev entailment (needs allow_remote).",
+        pattern="^(strict_extract|cited_prose)$")] = "strict_extract",
+    allow_remote: Annotated[StrictBool, Field(
+        description="Per-call remote consent; requires a data classification.")] = False,
+    data_classification: Annotated[Optional[str], Field(
+        description="public or internal; required for remote Jev.", max_length=16)] = None,
 ) -> str:
     """Answer a question *strictly from* stored memories, with citations — or abstain.
 
@@ -1182,6 +1192,9 @@ def engraphis_recall_grounded(
     When ``degraded_mode`` is true, its feature-hashing fallback is treated as lexical-only:
     semantic vector retrieval and semantic cosine support are disabled.
     With ``synthesize=True``, configured LLM prose is accepted only when citations hold.
+    A source whose sensitivity does not permit remote processing is never sent to the
+    LLM. ``cited_prose`` calls the LLM only with ``allow_remote`` and a public/internal
+    classification, so Jev can verify entailment; otherwise the answer stays extractive.
     Every resolved call attempts to append a privacy-safe receipt (including abstentions), and a
     grounded answer reinforces cited memories. A structurally invalid receipt chain is reported
     in ``receipt_warning`` without turning the completed answer into an API failure.
@@ -1209,7 +1222,8 @@ def engraphis_recall_grounded(
                 retrieval_profile=retrieval_profile, candidate_depth=candidate_depth,
                 response_mode=response_mode,
                 diagnostics=diagnostics, planning=planning, mtype_limits=mtype_limits,
-                min_support=min_support, llm=llm,
+                min_support=min_support, llm=llm, synthesis_mode=synthesis_mode,
+                allow_remote=allow_remote, data_classification=data_classification,
             )
             payload = _apply_response_budget(payload, max_response_tokens)
             return _ok(payload)
@@ -4080,7 +4094,7 @@ def smart_recall_context(
     data_classification: Annotated[Optional[str], Field(description="With allow_remote: 'public'|'internal'.", max_length=16)] = None,
 ) -> str:
     """Search memory into a cited, token_budget-capped packet (k sets pool).
-    Use get_memory by ID or discover_actions+execute_read for full recall/timeline. Logs receipt; allow_remote uses BYOK Jev (local fallback). Returns {context,sources,usage,count}."""
+    Use get_memory by ID or discover_actions+execute_read for full recall. Logs receipt; allow_remote uses BYOK Jev. Returns {context,sources,usage,count}."""
     result = engraphis_recall_context(
         query=query, workspace=workspace, repo=repo, session_id=session_id, k=k,
         token_budget=token_budget, packing_mode=packing_mode,
@@ -4123,8 +4137,8 @@ def smart_remember(
         description="literal|string|identifier|path|number|date|enum|json.",
         max_length=32)] = "literal",
 ) -> str:
-    """Store a durable fact with dedupe and scope routing (no secrets/scratch).
-    Use update_memory for metadata or discover 'correct' for content. Matching subject_key+claim_kind supersedes prior facts. Returns {id,stored,op,workspace,review_state,prompt_eligible}."""
+    """Store a durable fact with dedupe and scope routing (no secrets).
+    Use update_memory for metadata or discover 'correct' for edits. Matching subject_key+claim_kind supersedes prior facts. Returns {id,stored,op,workspace,review_state}."""
     result = engraphis_remember(
         content=content, workspace=workspace, repo=repo, session_id=session_id,
         mtype=mtype, importance=importance,
@@ -4151,8 +4165,8 @@ def engraphis_discover_actions(
                                 pattern="^(any|read|write|admin|destructive)$")] = "any",
     limit: Annotated[int, Field(description="Max ranked actions (1-3).", ge=1, le=3)] = 1,
 ) -> str:
-    """Discover schemas/tokens for advanced ops (retire/forget/correct/pin/erase, why/timeline, code graph, receipts, consolidate, routing, decide).
-    Call before execute_read (read) or execute_action (stateful). Returns {actions:[{capability_id,canonical_action,schema_digest,input_schema,side_effect,example}]}."""
+    """Discover schemas/tokens for advanced ops (retire/forget/correct/pin/erase, why/timeline, code graph, receipts, consolidate, decide).
+    Call before execute_read or execute_action. Returns {actions:[{capability_id,canonical_action,schema_digest,input_schema,side_effect}]}."""
     actions = _rank_actions(task, category=category, intent=intent)[:limit]
     if not actions:
         return _ok({"actions": [], "note": "No matching action is available."})
@@ -4214,7 +4228,7 @@ def engraphis_execute_action(
     arguments: Annotated[dict[str, Any], Field(description="Args matching input_schema.")],
 ) -> str:
     """Run a write/admin/destructive capability from discover_actions.
-    Use execute_read for reads and remember/update_memory for routine writes. Enforces schema, admin auth, and confirm flags; non-idempotent (result_omitted=true means committed; do not retry). Returns {canonical_action,result} or E_*."""
+    Use execute_read for reads. Enforces schema, auth, and confirm flags; non-idempotent (result_omitted=true means committed; do not retry). Returns {canonical_action,result}."""
     return _execute_gateway(capability_id, schema_digest, arguments, expected="action")
 
 
@@ -4233,7 +4247,7 @@ def engraphis_get_memory(
                                          max_length=200)] = None,
 ) -> str:
     """Fetch one governed memory by ID (read-only, no reinforce).
-    Use recall_context to search and conflict_review for pending/quarantined items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND or E_VALIDATION if missing/unapproved."""
+    Use recall_context to search or conflict_review for unapproved items. Returns {id,content,title,mtype,scope,provenance,links,chain}; E_NOT_FOUND/E_VALIDATION if missing."""
     try:
         record = service().inspect(memory_id=memory_id, workspace=workspace, repo=repo)
     except Exception as exc:  # noqa: BLE001 — Smart gateway classification
@@ -4344,8 +4358,8 @@ def engraphis_update_memory(
         max_length=200,
     )] = "user",
 ) -> str:
-    """Partially edit metadata (title/mtype/importance); omitted fields stay unchanged.
-    Discover 'correct' for content edits; use remember for new facts. Idempotent retries; secrets/empty updates fail E_VALIDATION; provenance/trust immutable. Returns updated record."""
+    """Edit metadata (title/mtype/importance); omitted fields stay unchanged.
+    Discover 'correct' for content edits. Idempotent retries; secrets fail E_VALIDATION; provenance immutable. Returns updated record."""
     if title is None and mtype is None and importance is None:
         return _gateway_error("nothing_to_update")
     try:
@@ -4362,7 +4376,10 @@ def engraphis_update_memory(
 @smart_mcp.tool(
     name="engraphis_conflict_review",
     annotations={"title": "List pending/quarantined/conflicting memories", "readOnlyHint": True,
-                 "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+                 "destructiveHint": False, "idempotentHint": True,
+                 # advisory_triage may reach a remote Jev endpoint, so this tool is not
+                 # closed-world; declaring False here contradicted the implementation.
+                 "openWorldHint": True},
     structured_output=False,
 )
 def engraphis_conflict_review(
@@ -4370,12 +4387,17 @@ def engraphis_conflict_review(
     repo: Annotated[Optional[str], Field(description="Repo scope.",
                                          max_length=200)] = None,
     limit: Annotated[int, Field(description="Max total items (1-100).", ge=1, le=100)] = 50,
+    advisory_triage: Annotated[StrictBool, Field(description="Advisory Jev triage.")] = False,
+    allow_remote: Annotated[StrictBool, Field(description="Allow remote Jev triage.")] = False,
+    data_classification: Annotated[Optional[str], Field(description="'public'|'internal'.", max_length=16)] = None,
 ) -> str:
     """List pending, quarantined, and conflicting memories (read-only).
-    Use recall_context/get_memory for approved items; discover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden (approved conflicts show excerpts). Returns workspace, counts, and items."""
+    Discover 'correct'/'retire' to resolve. Scope-authorized; unapproved bodies stay hidden. Returns workspace, counts, and items."""
     try:
         return _ok(service().conflict_review(
             workspace=workspace, repo=repo, limit=limit,
+            advisory_triage=advisory_triage, allow_remote=allow_remote,
+            data_classification=data_classification,
         ))
     except Exception as exc:  # noqa: BLE001 — Smart gateway classification
         return _classify_gateway_exception(exc)
