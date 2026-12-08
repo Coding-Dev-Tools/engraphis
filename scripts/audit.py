@@ -588,7 +588,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             "**Agent diagnostic prompt:**",
             f"> {report['diagnostic_prompt']}",
             "",
-            f"Run it locally: `uvx --from engraphis engraphis-audit` | [10-Minute Agent Memory Test]({report['test_url']})",
+            f"With this version installed, run `engraphis-audit` | [10-Minute Agent Memory Test]({report['test_url']})",
         ]
     )
     return "\n".join(lines).replace("\u2014", "-")

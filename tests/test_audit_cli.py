@@ -79,6 +79,7 @@ def test_audit_cli_json_markdown_help_and_mutual_exclusion(capsys) -> None:
     rc_md = entry.main(["audit", "--markdown"])
     assert rc_md == 0
     md = capsys.readouterr().out
+    assert "With this version installed, run `engraphis-audit`" in md
     assert "\u2014" not in md
     assert "Bi-temporal supersession" in md
     assert "engraphis-audit" in md
