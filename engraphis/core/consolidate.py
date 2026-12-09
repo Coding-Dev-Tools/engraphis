@@ -32,12 +32,21 @@ from dataclasses import replace as _replace
 from typing import Any, Iterator, Optional
 
 from engraphis.core import scoring
-from engraphis.core.interfaces import MemoryRecord, MemoryType, Scope, SearchFilter
+from engraphis.core.interfaces import (
+    MemoryRecord,
+    MemoryType,
+    Scope,
+    SearchFilter,
+    canonical_sensitivity,
+    is_secret_memory,
+)
 from engraphis.core.poisoning import (
     REVIEW_PENDING,
+    effective_source_sensitivity,
     llm_consolidation_kind,
     pending_llm_consolidation_envelope,
     prompt_eligible,
+    remote_processing_allowed,
 )
 from engraphis.core.textutil import estimate_tokens, jaccard, tokenize
 
@@ -717,9 +726,12 @@ def _derived_safety_is_current(
     """Whether a complete derived row still reflects its source safety labels."""
     from engraphis.core.engine import _SENSITIVITY_RANK
 
-    current_sensitivity = derived.sensitivity or "normal"
+    # Compare the stored column with the effective lattice so a NULL column or a
+    # metadata-only flag on the derived row itself is repaired, not trusted.
+    current_sensitivity = canonical_sensitivity(derived.sensitivity, missing="secret")
     expected_sensitivity = max(
-        [current_sensitivity] + [(source.sensitivity or "normal") for source in sources],
+        [effective_source_sensitivity(record.sensitivity, record.metadata)
+         for record in (derived, *sources)],
         key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
     )
     if current_sensitivity != expected_sensitivity:
@@ -1327,8 +1339,10 @@ def _inherit_safety(engine, memory_id: str, sources: list[MemoryRecord]) -> tupl
     record = engine.store.get_memory(memory_id)
     if record is None:                          # defensive: nothing to patch
         return "normal", True
+    # Effective labels are canonical: NULL columns and metadata-only flags count.
     sensitivity = max(
-        [record.sensitivity or "normal"] + [(m.sensitivity or "normal") for m in sources],
+        [effective_source_sensitivity(item.sensitivity, item.metadata)
+         for item in (record, *sources)],
         key=lambda value: _SENSITIVITY_RANK.get(value, len(_SENSITIVITY_RANK)),
     )
     provenance = dict(record.provenance or {})
@@ -1464,6 +1478,34 @@ def _llm_summary(llm: Any, system_prompt: str, body: str) -> Optional[str]:
         return None
 
 
+class _CallBudgetedLLM:
+    """Bounded per-sweep LLM wrapper that enforces a hard maximum call count."""
+
+    def __init__(self, llm: Any, *, max_calls: int = 10) -> None:
+        self._llm = llm
+        self.max_calls = max(0, int(max_calls))
+        self.calls_used = 0
+
+    def _consume(self) -> None:
+        if self.calls_used >= self.max_calls:
+            raise RuntimeError("consolidation LLM call cap reached")
+        self.calls_used += 1
+
+    def __getattr__(self, name: str):
+        if name in {"chat", "complete", "extract_json"}:
+            target = getattr(self._llm, name)
+            if callable(target):
+                def _wrapped(*args, **kwargs):
+                    self._consume()
+                    return target(*args, **kwargs)
+                return _wrapped
+        return getattr(self._llm, name)
+
+    def close(self) -> None:
+        if hasattr(self._llm, "close"):
+            self._llm.close()
+
+
 def _clean(value: Any, limit: int) -> str:
     """Defang untrusted LLM strings before metadata/title/content storage."""
     return _CONTROL_RE.sub("", str(value or "")).strip()[:limit]
@@ -1593,7 +1635,9 @@ def _structured_prompt(cluster: list[MemoryRecord],
 def _structured_cluster_facts(cluster: list[MemoryRecord], *, llm: Any,
                               subject_hint: str) -> Optional[list[dict]]:
     """LLM + Pydantic validation path. ``None`` means deterministic fallback."""
-    if llm is None:
+    if llm is None or not all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in cluster
+    ):
         return None
     schema = _structured_output_schema()
     if not schema:
@@ -1720,7 +1764,9 @@ def _build_digest_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in cluster
+    ):
         prompt, prompt_info = _bounded_prose_prompt(cluster)
         summary = _llm_summary(llm, _DIGEST_SYSTEM_PROMPT, prompt)
         if summary:
@@ -1747,6 +1793,10 @@ def _write_digest(
         "consolidates": [m.id for m in cluster],
     }
     metadata: dict[str, Any] = {"provenance": provenance}
+    if any(is_secret_memory(m.sensitivity, m.metadata) for m in cluster):
+        # The digest quotes secret text: label the write itself so it is never sent
+        # to a remote embedder (``_inherit_safety`` only patches the row afterwards).
+        metadata["sensitivity"] = "secret"
     if llm_derived:
         provenance.update({
             "review_state": REVIEW_PENDING,
@@ -1792,7 +1842,7 @@ def _write_structured_digests(engine, cluster: list[MemoryRecord], facts: list[d
         first = sources[0]
         base_importance = max([memory.importance or 0.0 for memory in sources] + [0.5])
         importance = max(base_importance, float(fact.get("importance") or 0.0))
-        metadata = {
+        metadata: dict[str, Any] = {
             "provenance": {
                 "source": "structured_consolidation",
                 "trusted": False,
@@ -1818,6 +1868,8 @@ def _write_structured_digests(engine, cluster: list[MemoryRecord], facts: list[d
                 "entities": fact.get("entities") or [],
                 "relations": fact.get("relations") or [],
             }
+        if any(is_secret_memory(m.sensitivity, m.metadata) for m in sources):
+            metadata["sensitivity"] = "secret"
         mid = engine.remember(
             fact["content"], workspace_id=first.workspace_id, repo_id=first.repo_id,
             mtype=MemoryType.SEMANTIC, scope=Scope(first.scope),
@@ -2017,7 +2069,9 @@ def _build_profile_content(
     )
     llm_derived = False
     prompt_info: dict[str, Any] = {}
-    if llm is not None:
+    if llm is not None and all(
+        remote_processing_allowed(memory.sensitivity, memory.metadata) for memory in sources
+    ):
         prompt, prompt_info = _bounded_prose_prompt(
             sources, prefix=f"Subject: {_clean(name, 200)}",
         )
@@ -2047,6 +2101,8 @@ def _write_profile(
         "profiles": [m.id for m in sources],
     }
     metadata: dict[str, Any] = {"provenance": provenance}
+    if any(is_secret_memory(m.sensitivity, m.metadata) for m in sources):
+        metadata["sensitivity"] = "secret"
     if llm_derived:
         provenance.update({
             "review_state": REVIEW_PENDING,

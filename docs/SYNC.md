@@ -150,6 +150,46 @@ chain verification. Watch their size in the database file (for example with
 the supported path for long-lived installations is archiving or rotating the whole database,
 not deleting rows.
 
+### Hosted Team delta sync (`--team`)
+
+`engraphis-sync --team` (or `python -m scripts.sync --team`) keeps a local database in step
+with a hosted Engraphis Team workspace. It requires a Team server with delta sync (the
+`delta` and `propose` workspace operations); an older Team runtime answers HTTP 404 and the
+command reports that the Team server does not support delta sync yet.
+
+```bash
+engraphis-sync --db engraphis.db --workspace acme --team https://team.engraphis.com
+engraphis-sync --db engraphis.db --workspace acme --team --repo api --propose
+engraphis-sync --db engraphis.db --workspace acme --team --propose --propose-source all --dry-run
+```
+
+- **Pull** (always): pages approved Team memories and durable `retire` / `unapprove` /
+  `erase` tombstones from a cursor saved in `sync_state`, so later runs fetch only changes.
+  `--repo <name>` pulls that repo's memories plus the workspace-wide ones, which apply to
+  every repo and stay workspace-wide locally. Cached rows keep the server's `normal` or
+  `sensitive` label and `team-review` provenance; an item without an approval attestation or a
+  valid sensitivity label is blocked, never defaulted. Secret and prompt-injection screening
+  runs again locally. `unapprove` and `erase` tombstones purge the cached row and its vector.
+- **Propose** (`--propose`): pushes eligible local memories (non-session, non-secret,
+  non-quarantined, not themselves Team copies) into the Team review queue with their
+  sensitivity label. `--propose-source` selects the provenance source (default
+  `passive-hook`; `all` takes any prompt-eligible source). The server accepts or refuses each
+  batch as a whole, so a refused batch is split until the offending memory is isolated; that
+  memory is skipped until its content changes and the rest of the queue continues.
+  `--propose` is refused under `--read-only` or a read-only device policy.
+- **Credentials**: the Team URL comes from `--team <url>` or `ENGRAPHIS_TEAM_URL`. With
+  `ENGRAPHIS_TEAM_TOKEN`, the token must be bound to the target origin by
+  `ENGRAPHIS_TEAM_TOKEN_ORIGIN`. Without it, the command uses the connected Engraphis Cloud
+  session: it mints a short-lived, workspace-bound access token and refreshes it once if the
+  Team server answers HTTP 401. Session tokens are sent only to `https://team.engraphis.com`
+  unless `ENGRAPHIS_TEAM_TOKEN_ORIGIN` binds another origin. A `--team-token` argument is
+  refused so tokens never reach argv.
+- **Reporting**: the JSON report always includes the pull result, even when the proposal push
+  fails. Warnings go to stderr when every pulled item was blocked or when more changes remain
+  after the page limit. The exit code is `0` on success, `1` when a tombstone could not be
+  applied or a proposal was refused, and `2` on configuration, credential, or transport
+  errors.
+
 ### Secure erasure, confirmation, and rotation
 
 `MemoryService.secure_erase()` (and `engraphis_secure_erase` / `POST /api/secure-erase`)

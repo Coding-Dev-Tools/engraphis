@@ -72,6 +72,7 @@
     scopedControllers: Object.create(null),
     syncStatus: null,
     license: null,
+    cloudAllowances: null,
     releaseVersion: '',
     embedder: null,
     booted: false,
@@ -845,6 +846,97 @@
     renderFeatureCtas();
   }
 
+  function applyConnectedLicense(license) {
+    if (!license) return;
+    licenseEpoch += 1;
+    state.license = license;
+    state.cloudAllowances = null;
+    renderCloudAllowances(null);
+    void loadCloudAllowances();
+    updatePlanBadge();
+    renderSidebarCta();
+    renderCloudAccountSettings();
+    if (state.view === 'manage' && state.manageTab === 'plans') {
+      renderLicenseStatus(state.license);
+      renderPlans();
+    }
+    const planName = String(license.plan || 'Pro').toUpperCase();
+    const access = licenseAccessState(license);
+    if (access === 'active' || access === 'trial') {
+      const stateDesc = access === 'trial' ? 'trial' : 'plan';
+      showNotice(`Engraphis Cloud connected! ${planName} ${stateDesc} is active.`);
+    } else {
+      showNotice('Engraphis Cloud connected. Visit your account portal to activate a plan or trial.');
+    }
+  }
+
+  // A connect token binds this installation to one hosted organization, so Ledger redeems
+  // only a token the owner typed into this dialog; a link can never supply one (see
+  // scrubConnectTokensFromUrl). One exchange runs at a time: the token is single-use.
+  const CONNECT_TOKEN_LABEL = 'Connect with token';
+  let cloudConnectInFlight = false;
+  let licenseEpoch = 0;
+
+  function licenseHasCloudSession(license = state.license) {
+    return Boolean(license && license.plan_source && license.plan_source !== 'local');
+  }
+
+  function syncConnectTokenButtons() {
+    all('[data-cloud-connect]').forEach(control => {
+      control.disabled = cloudConnectInFlight;
+      control.textContent = cloudConnectInFlight ? 'Connecting…' : CONNECT_TOKEN_LABEL;
+    });
+  }
+
+  function connectTokenButton() {
+    const control = button(CONNECT_TOKEN_LABEL, 'secondary-button', () => { void promptConnectToken(); });
+    control.dataset.cloudConnect = 'true';
+    control.disabled = cloudConnectInFlight;
+    if (cloudConnectInFlight) control.textContent = 'Connecting…';
+    return control;
+  }
+
+  async function promptConnectToken() {
+    if (cloudConnectInFlight) return;
+    // Any configured session is replaced, including a lapsed or not-yet-confirmed one.
+    const replacing = licenseHasCloudSession() || licenseHasHostedAccess();
+    const response = await dialogs.open({
+      title: replacing ? 'Replace the Engraphis Cloud connection?' : 'Connect Engraphis Cloud',
+      message: replacing
+        ? 'This installation is already connected to Engraphis Cloud. A new connect token replaces the current cloud session. Only use a token you generated in your own Engraphis Cloud account portal (starts with engr_ct_):'
+        : 'Enter the connect token from your Engraphis Cloud account portal (starts with engr_ct_):',
+      fields: [{
+        name: 'token',
+        type: 'password',
+        label: 'Connect token',
+        placeholder: 'engr_ct_...',
+        required: true,
+        maxLength: 512,
+      }],
+      confirmLabel: replacing ? 'Replace connection' : 'Connect',
+      danger: replacing,
+    });
+    const token = response && typeof response.token === 'string' ? response.token.trim() : '';
+    if (!token || cloudConnectInFlight) return;
+    cloudConnectInFlight = true;
+    licenseEpoch += 1;
+    syncConnectTokenButtons();
+    try {
+      const result = await api('/cloud/connect', {
+        method: 'POST',
+        body: { token },
+      });
+      if (result && result.license) {
+        applyConnectedLicense(result.license);
+      }
+    } catch (error) {
+      showNotice(`Connect failed: ${error.message}`);
+    } finally {
+      cloudConnectInFlight = false;
+      syncConnectTokenButtons();
+    }
+  }
+
   function renderCloudAccountSettings() {
     const target = byId('cloud-account-settings');
     if (!target) return;
@@ -870,7 +962,11 @@
     }
     const actions = node('div', 'automation-policy-actions');
     actions.append(action);
-    if (live) actions.append(button('Configure hosted policy', 'secondary-button', () => switchManageTab('automation')));
+    if (live) {
+      actions.append(button('Configure hosted policy', 'secondary-button', () => switchManageTab('automation')));
+    } else {
+      actions.append(connectTokenButton());
+    }
     target.append(node('p', 'automation-policy-note', detail), actions);
   }
 
@@ -6744,7 +6840,7 @@
       'Growth, retention, decay and entity Analytics',
       'Auto Consolidation with hosted retention policies',
       'Auto Dreaming with reviewable managed proposals',
-      'Included OpenRouter AI LLM: up to 100 calls per person per day',
+      'Included Managed AI LLM: up to 100 calls per person per day',
       'Managed Jev decisions: up to 250 calls per person per day',
       'Private account and billing support',
     ],
@@ -6889,6 +6985,11 @@
         `${reason ? `${reason[0].toUpperCase()}${reason.slice(1)}, so hosted` : 'Hosted'} features are locked until billing is up to date. Local memories are unaffected.`);
     } else if (access === 'inactive') {
       callout('No hosted plan on this installation', 'The local memory engine is free and complete on its own. Cloud Sync, Analytics, Automation and Team administration run in Engraphis Cloud.');
+      if (typeof connectTokenButton === 'function') {
+        const actions = node('div', 'automation-policy-actions');
+        actions.append(connectTokenButton());
+        target.append(actions);
+      }
     }
     const known = license.known_features && typeof license.known_features === 'object' ? license.known_features : {};
     const included = new Set(Array.isArray(license.features) ? license.features : []);
@@ -6941,6 +7042,179 @@
     if (access === 'active') target.append(node('p', 'plan-support', 'Thank you for supporting Engraphis. Your subscription funds hosted infrastructure and ongoing development.'));
   }
 
+  function formatAllowanceTile(bucket, unitLabel, defaultLimit) {
+    // A first-load failure renders with no data at all; never dereference a missing bucket.
+    bucket = bucket || {};
+    const limit = bucket.limit !== null && bucket.limit !== undefined && bucket.limit !== ''
+      && Number.isFinite(Number(bucket.limit)) && Number(bucket.limit) >= 0
+      ? Number(bucket.limit)
+      : defaultLimit;
+    const hasRemaining = bucket.remaining !== null && bucket.remaining !== undefined
+      && Number.isFinite(Number(bucket.remaining));
+    if (bucket.available && hasRemaining) {
+      const remaining = Math.max(0, Number(bucket.remaining));
+      return {
+        value: `${remaining.toLocaleString()} / ${limit.toLocaleString()} ${unitLabel} left today`,
+        meta: remaining === 0
+          ? 'Daily allowance reached. Local deterministic fallback stays active with zero overage.'
+          : 'Active automatically through your connected Engraphis Cloud session. No API key needed.',
+      };
+    }
+    const status = text(bucket.status);
+    if (status === 'exhausted') {
+      return {
+        value: `0 / ${limit.toLocaleString()} ${unitLabel} left today`,
+        meta: 'Daily allowance reached. Local deterministic fallback stays active with zero overage.',
+      };
+    }
+    if (status === 'offline') {
+      return {
+        value: `Quota unavailable (${limit.toLocaleString()} / day limit)`,
+        meta: 'Engraphis Cloud could not be reached right now. Local processing remains active.',
+      };
+    }
+    if (status === 'unavailable') {
+      return {
+        value: `Quota unavailable (${limit.toLocaleString()} / day limit)`,
+        meta: 'The live allowance is not available right now. Local processing remains active.',
+      };
+    }
+    if (status === 'not_supported') {
+      return {
+        value: `Live quota not reported (${limit.toLocaleString()} / day limit)`,
+        meta: 'This Engraphis Cloud server does not report live allowances yet. Local processing remains active.',
+      };
+    }
+    if (status === 'not_configured') {
+      return {
+        value: `Not enabled on this deployment (${limit.toLocaleString()} / day limit)`,
+        meta: 'This managed service is not enabled on this Engraphis Cloud deployment. Local processing remains active.',
+      };
+    }
+    if (status === 'reconnect_required') {
+      return {
+        value: `Reconnect Engraphis Cloud (up to ${limit.toLocaleString()} / day)`,
+        meta: 'Engraphis Cloud did not accept this connection. Run engraphis connect again to restore managed allowances. Local memories stay usable.',
+      };
+    }
+    if (status === 'trial_expired' || status === 'lapsed' || status === 'unauthorized') {
+      return {
+        value: `Paused (up to ${limit.toLocaleString()} / day on active Pro & Team)`,
+        meta: 'Renew or subscribe in the account portal to restore managed allowances. Local memories stay usable.',
+      };
+    }
+    return {
+      value: `Up to ${limit.toLocaleString()} ${unitLabel} / person / day`,
+      meta: 'Included automatically on Pro and Team (paid or free trial) with zero API key setup.',
+    };
+  }
+
+  let cloudAllowancesRefreshInFlight = 0;
+
+  function renderCloudAllowances(data, error = null) {
+    const body = byId('cloud-allowances-body');
+    const settingsSummary = byId('settings-allowances-summary');
+    if (!data && !error) {
+      const loading = 'Checking included daily AI allowances…';
+      if (body) body.replaceChildren(empty(loading));
+      if (settingsSummary) settingsSummary.textContent = loading;
+      return;
+    }
+    const connected = Boolean(data && data.connected);
+    const llmInfo = formatAllowanceTile(data && data.llm, 'AI LLM calls', 100);
+    const jevInfo = formatAllowanceTile(data && data.jev, 'Jev decision calls', 250);
+
+    if (body) {
+      body.replaceChildren();
+      if (error && !data) {
+        body.append(empty(error.status === 404
+          ? 'Live quota check is not available on this Engraphis server. Update Engraphis to see live allowances; local processing is unaffected.'
+          : `Live quota check unavailable: ${error.message}`));
+      } else {
+        const grid = node('div', 'cloud-allowances-grid');
+        [
+          { label: 'Included Managed AI LLM', info: llmInfo },
+          { label: 'Managed Jev Decisions', info: jevInfo },
+        ].forEach(({ label, info }) => {
+          const tile = node('div', 'cloud-allowance-tile');
+          tile.append(
+            node('span', 'cloud-allowance-label', label),
+            node('strong', 'cloud-allowance-value', info.value),
+            node('p', 'cloud-allowance-meta', info.meta),
+          );
+          grid.append(tile);
+        });
+        body.append(grid);
+        if (!connected) {
+          body.append(node(
+            'p',
+            'automation-policy-note',
+            'Connect a Pro or Team account (paid or free trial) with engraphis connect to activate both daily allowances automatically with zero overage charges.',
+          ));
+        } else if (data && data.checked_at) {
+          body.append(node(
+            'p',
+            'automation-policy-note',
+            `Live allowance status · checked ${relative(data.checked_at)}${data.cached ? ' (cached)' : ''}. Per-person rolling 24-hour allowance; never charged for overage.`,
+          ));
+        }
+        if (error) {
+          body.append(node(
+            'p',
+            'form-error',
+            `Could not refresh live quota: ${error.message || 'request failed'}. Showing last loaded status.`,
+          ));
+        }
+      }
+    }
+
+    if (settingsSummary) {
+      settingsSummary.replaceChildren();
+      if (error && !data) {
+        settingsSummary.append(node('span', '', 'Included daily allowances: up to 100 AI LLM + 250 Jev calls/day on Pro and Team.'));
+      } else if (connected) {
+        settingsSummary.append(
+          node('strong', '', 'Today’s Included AI Memory Allowances'),
+          node('div', '', `${llmInfo.value} · ${jevInfo.value}`),
+        );
+        if (error) {
+          settingsSummary.append(node('div', 'form-error', `Refresh failed: ${error.message || 'request failed'}.`));
+        }
+      } else {
+        settingsSummary.append(
+          node('strong', '', 'Included AI Memory Intelligence (Pro & Team)'),
+          node('div', '', 'Up to 100 managed AI LLM calls/day + 250 managed Jev calls/day automatically on connect, with zero API key setup and automatic local fallback.'),
+        );
+      }
+    }
+  }
+
+  async function loadCloudAllowances({ refresh = false } = {}) {
+    const request = beginScopedRequest('cloud-allowances');
+    const refreshButton = byId('cloud-allowances-refresh');
+    if (refresh) {
+      cloudAllowancesRefreshInFlight += 1;
+      if (refreshButton) refreshButton.disabled = true;
+    }
+    try {
+      const suffix = refresh ? '?refresh=true' : '';
+      const data = await api(`/v2/cloud/allowances${suffix}`, { signal: request.signal });
+      if (!isCurrentScopedRequest(request)) return;
+      state.cloudAllowances = data;
+      renderCloudAllowances(data);
+    } catch (error) {
+      if (!isCurrentScopedRequest(request)) return;
+      renderCloudAllowances(state.cloudAllowances, error);
+    } finally {
+      if (refresh) {
+        cloudAllowancesRefreshInFlight = Math.max(0, cloudAllowancesRefreshInFlight - 1);
+        if (refreshButton) {
+          refreshButton.disabled = cloudAllowancesRefreshInFlight > 0;
+        }
+      }
+    }
+  }
+
   async function loadPlans() {
     const request = beginScopedRequest('plans');
     let failure = null;
@@ -6957,6 +7231,7 @@
     renderSidebarCta();
     renderLicenseStatus(failure ? null : state.license, failure);
     renderPlans();
+    void loadCloudAllowances();
   }
 
   function llmSnippet(provider, model, keySet) {
@@ -7096,6 +7371,7 @@
       renderSidebarCta();
     } catch (_) {}
     renderCloudAccountSettings();
+    void loadCloudAllowances();
     try {
       renderLlmSettings(await api('/llm/status'));
     } catch (error) {
@@ -7274,7 +7550,41 @@
     return bootPromise;
   }
 
+  // A connect token in a link is never redeemed: a crafted local link could otherwise bind
+  // this installation to someone else's organization, and no dialog can show which one a
+  // token belongs to. Tokens are entered only through promptConnectToken. One that reaches
+  // the address bar anyway (fragment or query) is removed so it does not linger in history
+  // or bookmarks, on any host, and is otherwise ignored.
+  function scrubConnectTokensFromUrl() {
+    try {
+      const isConnectToken = value => String(value || '').trim().startsWith('engr_ct_');
+      const scrub = params => {
+        let changed = false;
+        if (params.has('connect_token')) {
+          params.delete('connect_token');
+          changed = true;
+        }
+        if (params.getAll('token').some(isConnectToken)) {
+          params.delete('token');
+          changed = true;
+        }
+        return changed;
+      };
+      const search = new URLSearchParams(location.search);
+      const fragment = new URLSearchParams(location.hash.slice(1));
+      const searchChanged = scrub(search);
+      const fragmentChanged = scrub(fragment);
+      if (!searchChanged && !fragmentChanged) return;
+      const searchStr = search.toString();
+      const fragmentStr = fragment.toString();
+      const nextSearch = searchChanged ? (searchStr ? '?' + searchStr : '') : location.search;
+      const nextHash = fragmentChanged ? (fragmentStr ? '#' + fragmentStr : '') : location.hash;
+      history.replaceState(null, '', location.pathname + nextSearch + nextHash);
+    } catch (_) {}
+  }
+
   async function runBoot() {
+    scrubConnectTokensFromUrl();
     if (localDashboardUrl()) {
       const fragment = new URLSearchParams(location.hash.slice(1));
       if (fragment.has('token')) {
@@ -7310,7 +7620,7 @@
       state.bootFailure = '';
       clearConnectionProblem();
       const requestedManageTab = entry.searchParams.get('tab');
-      if (urlView === 'manage' && ['settings', 'sync', 'analytics'].includes(requestedManageTab)) {
+      if (urlView === 'manage' && ['settings', 'sync', 'analytics', 'plans'].includes(requestedManageTab)) {
         switchManageTab(requestedManageTab);
       }
     } catch (error) {
@@ -7894,8 +8204,59 @@
     byId(id).addEventListener('change', invalidateConsolidationReview);
   });
   byId('billing-select').addEventListener('change', renderPlans);
+  const cloudAllowancesRefresh = byId('cloud-allowances-refresh');
+  if (cloudAllowancesRefresh) {
+    cloudAllowancesRefresh.addEventListener('click', () => { void loadCloudAllowances({ refresh: true }); });
+  }
   byId('sidebar-theme-select').addEventListener('change', event => applyTheme(event.target.value));
   byId('connection-retry').addEventListener('click', () => { void retryConnection(); });
   byId('embedder-recheck').addEventListener('click', () => { void recheckEmbedder(); });
+
+  let lastLicenseCheck = 0;
+  async function checkLicenseOnFocus() {
+    if (!state.booted || state.connectionLost) return;
+    if (typeof cloudConnectInFlight !== 'undefined' && cloudConnectInFlight) return;
+    const now = Date.now();
+    if (now - lastLicenseCheck < 10_000) return;
+    lastLicenseCheck = now;
+    const epoch = typeof licenseEpoch !== 'undefined' ? licenseEpoch : 0;
+    try {
+      // GET /license re-serves persisted state; only the refresh route asks Engraphis Cloud
+      // again, so a trial or subscription started in the portal unlocks on return. The
+      // server throttles and backs that call off; this tab asks only while access is not live.
+      const license = licenseHasHostedAccess()
+        ? await api('/license')
+        : await api('/license/refresh', { method: 'POST' });
+      if (!license) return;
+      if (typeof cloudConnectInFlight !== 'undefined' && cloudConnectInFlight) return;
+      if (typeof licenseEpoch !== 'undefined' && epoch !== licenseEpoch) return;
+      const prevAccess = licenseAccessState();
+      const prevPlan = licensePlanKey();
+      state.license = license;
+      const nextAccess = licenseAccessState();
+      const nextPlan = licensePlanKey();
+      if (prevAccess !== nextAccess || prevPlan !== nextPlan) {
+        updatePlanBadge();
+        renderSidebarCta();
+        renderCloudAccountSettings();
+        if (state.view === 'manage' && state.manageTab === 'plans') {
+          renderLicenseStatus(state.license);
+          renderPlans();
+        }
+        if (nextAccess === 'active' || nextAccess === 'trial') {
+          const desc = nextAccess === 'trial' ? 'trial' : 'subscription';
+          showNotice(`Engraphis Cloud ${desc} active (${nextPlan.toUpperCase()}).`);
+        }
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener('focus', checkLicenseOnFocus);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkLicenseOnFocus();
+    }
+  });
+
   boot();
 })();
