@@ -25,6 +25,7 @@ backend swap here.
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -143,17 +144,38 @@ def _llm_activity_metadata(llm: Any, mode: str) -> dict[str, str]:
     return activity
 
 
+# Content-free fallback reasons an extraction result may carry. ``input_exceeds_llm_limit``
+# means the LLM refused to receive the whole input (the managed Cloud limit), so the
+# deterministic path ran instead of the model seeing a silently trimmed document.
+EXTRACTION_FALLBACK_REASONS = frozenset({"provider_or_output_error", "input_exceeds_llm_limit"})
+
+
+def _fallback_reason(exc: Optional[BaseException]) -> str:
+    reason = getattr(exc, "fallback_reason", None)
+    return reason if reason in EXTRACTION_FALLBACK_REASONS else "provider_or_output_error"
+
+
 def _mark_extraction_fallback(
     facts: list[ExtractedFact],
     mode: str,
+    reason: str = "provider_or_output_error",
 ) -> list[ExtractedFact]:
     """Tag a fail-soft result without retaining provider or exception details."""
+    if reason not in EXTRACTION_FALLBACK_REASONS:
+        reason = "provider_or_output_error"
     for fact in facts:
         fact.metadata["extraction_fallback"] = {
             "mode": mode,
-            "reason": "provider_or_output_error",
+            "reason": reason,
         }
     return facts
+
+
+def _accepts_keyword(func: Any, name: str) -> bool:
+    try:
+        return name in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 class PassthroughExtractor:
@@ -182,17 +204,22 @@ class LLMExtractor:
     def __init__(self, llm: Any, *, max_facts: int = MAX_FACTS) -> None:
         self.llm = llm
         self.max_facts = max_facts
+        # Clients that can trim (the managed Cloud client) must refuse oversize
+        # extraction input instead; plain ``chat(messages, system=...)`` fakes cannot.
+        self._chat_untrimmed = _accepts_keyword(getattr(llm, "chat", None), "truncate")
 
     def extract(self, text: str, *, context: str = "") -> list[ExtractedFact]:
         prompt = f"Context: {context}\n\nText to distill:\n{text}" if context else text
+        failure: Optional[BaseException] = None
         try:
             raw = self._ask(prompt)
             facts = self._parse(raw)
-        except Exception:
-            facts = []
+        except Exception as exc:
+            facts, failure = [], exc
         return facts or _mark_extraction_fallback(
             [ExtractedFact(content=text)],
             "llm",
+            _fallback_reason(failure),
         )
 
     # ── internals ────────────────────────────────────────────────────────────
@@ -200,7 +227,10 @@ class LLMExtractor:
         messages = [{"role": "user", "content": prompt}]
         chat = getattr(self.llm, "chat", None)
         if callable(chat):
-            response = chat(messages, system=_EXTRACT_SYSTEM_PROMPT)
+            if self._chat_untrimmed:
+                response = chat(messages, system=_EXTRACT_SYSTEM_PROMPT, truncate=False)
+            else:
+                response = chat(messages, system=_EXTRACT_SYSTEM_PROMPT)
             if not isinstance(response, str):
                 raise TypeError("LLM chat must return text")
             return response
@@ -286,17 +316,27 @@ class StructuredLLMExtractor:
                 "llm_structured",
             )
         prompt = self._build_prompt(text, context)
+        failure: Optional[BaseException] = None
         try:
             raw = self._ask(prompt)
             facts = self._parse_and_validate(raw)
-        except Exception:
-            facts = []
+        except Exception as exc:
+            facts, failure = [], exc
         if facts:
             return facts
-        # Fail soft without presenting deterministic chunks as model-produced facts.
+        # Fail soft without presenting deterministic chunks as model-produced facts. An
+        # input over the LLM's limit lands here whole: ``max_facts`` bounds the model's
+        # output, so those inputs get the chunker's own amplification cap instead of
+        # losing everything past the twelfth chunk.
+        reason = _fallback_reason(failure)
+        max_chunks = (
+            max(self.max_facts, CHUNK_MAX) if reason == "input_exceeds_llm_limit"
+            else self.max_facts
+        )
         return _mark_extraction_fallback(
-            ChunkingExtractor(max_chunks=self.max_facts).extract(text, context=context),
+            ChunkingExtractor(max_chunks=max_chunks).extract(text, context=context),
             "llm_structured",
+            reason,
         )
 
     # ── internals ────────────────────────────────────────────────────────────

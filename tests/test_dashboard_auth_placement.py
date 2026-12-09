@@ -850,3 +850,224 @@ def test_untrusted_values_never_reach_markup_or_inline_handlers():
         source = path.read_text(encoding="utf-8")
         for sink in (".innerHTML", "insertAdjacentHTML", ".outerHTML", "document.write("):
             assert sink not in source, (path.name, sink)
+
+
+# ── focus/visibility license refresh, executed ────────────────────────────────
+# The handler is sliced verbatim from ledger.js; only the network, the clock, the DOM
+# listeners and the render hooks are the harness's own.
+_FOCUS_PRELUDE = r"""
+'use strict';
+const listeners = { window: {}, document: {} };
+const requests = [];
+const navigations = [];
+const fetches = [];
+const charges = [];
+const notices = [];
+const uiUpdates = [];
+const replies = [];
+let now = 20_000;
+Date.now = () => now;
+const location = {
+  _href: 'http://127.0.0.1:8700/#/manage',
+  get href() { return this._href; },
+  set href(value) { navigations.push(String(value)); this._href = String(value); },
+  assign(value) { navigations.push(String(value)); },
+  replace(value) { navigations.push(String(value)); },
+};
+globalThis.location = location;
+globalThis.fetch = async input => {
+  fetches.push(String(input));
+  throw new Error('unexpected direct fetch');
+};
+const state = {
+  booted: true,
+  connectionLost: false,
+  view: 'manage',
+  manageTab: 'plans',
+  license: { plan: 'local', access_state: 'inactive' },
+};
+const api = async (route, options = {}) => {
+  const method = options.method || 'GET';
+  requests.push({ route, method });
+  const allowed = (route === '/license' && method === 'GET')
+    || (route === '/license/refresh' && method === 'POST');
+  if (!allowed) throw new Error(`unexpected request: ${method} ${route}`);
+  const reply = replies.shift();
+  if (!reply) throw new Error('no synthetic license reply remains');
+  if (reply instanceof Error) throw reply;
+  return reply;
+};
+const window = {
+  location,
+  open(value) { navigations.push(String(value)); },
+  addEventListener(type, handler) { listeners.window[type] = handler; },
+};
+const document = {
+  visibilityState: 'visible',
+  addEventListener(type, handler) { listeners.document[type] = handler; },
+};
+const updatePlanBadge = () => uiUpdates.push('plan-badge');
+const renderSidebarCta = () => uiUpdates.push('sidebar-cta');
+const renderCloudAccountSettings = () => uiUpdates.push('cloud-account');
+const renderLicenseStatus = () => uiUpdates.push('license-status');
+const renderPlans = () => uiUpdates.push('plans');
+const showNotice = message => notices.push(message);
+const charge = (...args) => charges.push(args);
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const report = () => process.stdout.write(JSON.stringify({
+  requests, license: state.license, notices, uiUpdates, navigations, fetches, charges }));
+"""
+
+_FOCUS_DRIVER = r"""
+(async () => {
+%s
+  report();
+})().catch(error => {
+  process.stderr.write(`${error.stack || error}\n`);
+  process.exitCode = 1;
+});
+"""
+
+
+def _run_focus_refresh(driver):
+    """Run ``driver`` (an async body) against the shipped focus handler; return its report."""
+
+    source = SCRIPT.read_text(encoding="utf-8")
+    runner = "\n".join([
+        _FOCUS_PRELUDE,
+        _ledger_declaration("licenseAccessState"),
+        _ledger_declaration("licensePlanKey"),
+        _ledger_declaration("licenseHasHostedAccess"),
+        _section(source, "  let lastLicenseCheck = 0;", "  boot();"),
+        _FOCUS_DRIVER % driver,
+    ])
+    result = subprocess.run(
+        ["node", "-e", runner], capture_output=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+_TRIAL = "{ plan: 'pro', access_state: 'trial', is_trial: true }"
+_REFRESH = {"route": "/license/refresh", "method": "POST"}
+_READ = {"route": "/license", "method": "GET"}
+
+
+@requires_node
+def test_focus_refresh_rechecks_a_pro_trial_after_an_inactive_entitlement():
+    """Resuming Ledger asks the cloud again without redirecting or starting a purchase."""
+
+    report = _run_focus_refresh(r"""
+  replies.push({ plan: 'local', access_state: 'inactive', is_trial: false }, TRIAL);
+  await listeners.window.focus();
+  if (state.license.access_state !== 'inactive') throw new Error('inactive reply ignored');
+  if (notices.length !== 0) throw new Error('inactive entitlement showed an active notice');
+
+  now += 10_001;
+  await listeners.window.focus();
+  if (state.license.access_state !== 'trial') throw new Error('focus missed the Pro trial');
+
+  state.license = { plan: 'local', access_state: 'inactive' };
+  replies.push(TRIAL);
+  now += 10_001;
+  document.visibilityState = 'hidden';
+  listeners.document.visibilitychange();
+  await flush();
+  if (requests.length !== 2) throw new Error('hidden visibility dispatched a refresh');
+  document.visibilityState = 'visible';
+  listeners.document.visibilitychange();
+  await flush();
+
+  // Live access needs no cloud round trip: it re-reads the persisted answer only.
+  replies.push(TRIAL);
+  now += 10_001;
+  await listeners.window.focus();
+""".replace("TRIAL", _TRIAL))
+
+    assert report["requests"] == [_REFRESH, _REFRESH, _REFRESH, _READ]
+    assert report["license"]["plan"] == "pro"
+    assert report["license"]["access_state"] == "trial"
+    assert report["notices"] == [
+        "Engraphis Cloud trial active (PRO).",
+        "Engraphis Cloud trial active (PRO).",
+    ]
+    assert report["navigations"] == report["fetches"] == report["charges"] == []
+
+
+@requires_node
+def test_focus_refresh_route_follows_whether_hosted_access_is_live():
+    """Only an installation without live access spends the server's forced refresh."""
+
+    report = _run_focus_refresh(r"""
+  for (const access of ['inactive', 'lapsed', 'trial_expired', 'active', 'trial']) {
+    state.license = { plan: 'pro', access_state: access };
+    replies.push({ plan: 'pro', access_state: access });
+    now += 10_001;
+    await listeners.window.focus();
+  }
+""")
+
+    assert report["requests"] == [_REFRESH, _REFRESH, _REFRESH, _READ, _READ]
+    assert report["notices"] == []
+
+
+@requires_node
+def test_focus_refresh_within_ten_seconds_is_suppressed():
+    report = _run_focus_refresh(r"""
+  replies.push({ plan: 'local', access_state: 'inactive' }, TRIAL);
+  await listeners.window.focus();
+  now += 5_000;
+  await listeners.window.focus();
+  listeners.document.visibilitychange();
+  await flush();
+  now += 4_999;
+  await listeners.window.focus();
+  if (requests.length !== 1) throw new Error(`throttle leaked: ${JSON.stringify(requests)}`);
+  now += 2;
+  await listeners.window.focus();
+""".replace("TRIAL", _TRIAL))
+
+    assert report["requests"] == [_REFRESH, _REFRESH]
+    assert report["license"]["access_state"] == "trial"
+
+
+@requires_node
+def test_focus_refresh_swallows_a_rejection_without_a_retry_storm():
+    report = _run_focus_refresh(r"""
+  replies.push(new Error('Engraphis Cloud is unreachable'));
+  await listeners.window.focus();
+  for (let i = 0; i < 5; i += 1) {
+    await listeners.window.focus();
+    listeners.document.visibilitychange();
+    await flush();
+  }
+  if (requests.length !== 1) throw new Error(`a failure retried: ${JSON.stringify(requests)}`);
+  replies.push({ plan: 'local', access_state: 'inactive' });
+  now += 10_001;
+  await listeners.window.focus();
+""")
+
+    assert report["requests"] == [_REFRESH, _REFRESH]
+    assert report["license"] == {"plan": "local", "access_state": "inactive"}
+    assert report["notices"] == [] and report["uiUpdates"] == []
+
+
+@requires_node
+def test_focus_refresh_skips_a_lost_connection_and_an_unbooted_dashboard():
+    report = _run_focus_refresh(r"""
+  state.connectionLost = true;
+  await listeners.window.focus();
+  listeners.document.visibilitychange();
+  await flush();
+  state.connectionLost = false;
+  state.booted = false;
+  await listeners.window.focus();
+  if (requests.length !== 0) throw new Error('a skipped focus reached the network');
+  // A skipped focus must not consume the per-tab throttle.
+  state.booted = true;
+  replies.push(TRIAL);
+  await listeners.window.focus();
+""".replace("TRIAL", _TRIAL))
+
+    assert report["requests"] == [_REFRESH]
+    assert report["license"]["access_state"] == "trial"

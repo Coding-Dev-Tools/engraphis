@@ -78,6 +78,7 @@ REQUIRED_SDIST = REQUIRED_COMMON | frozenset({
     "deploy/force-graph-1.51.4.licenses.json",
     "deploy/force-graph-1.51.4.yarn.lock",
     "eval/BASELINES.md",
+    "server.json",
 })
 _PRIVATE_RESEARCH = (
     re.compile(r"internal.*material", re.IGNORECASE),
