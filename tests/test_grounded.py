@@ -48,7 +48,8 @@ def test_grounded_answer_preserves_legacy_positional_fields_and_appends_advisory
     answer = GroundedAnswer(*legacy_arguments)
     assert answer.graph_traversal_details is graph_details
     assert fields(GroundedAnswer)[21].name == "graph_traversal_details"
-    assert fields(GroundedAnswer)[-1].name == "planning_advisory"
+    assert fields(GroundedAnswer)[-2].name == "planning_advisory"
+    assert fields(GroundedAnswer)[-1].name == "advisory_support"
     assert answer.degraded_mode is True
     assert answer.semantic_support is False
     assert answer.embedding_mode == "lexical"
@@ -422,9 +423,13 @@ def test_grounded_honors_legacy_untrusted_marker_stored_only_in_metadata():
         repo_id=rid,
         include_untrusted=True,
     )
+    # Trust flags stay projected; `sensitivity` is also projected so every remote
+    # (Jev/LLM) boundary can refuse secret-classified evidence.
     assert result.source_metadata[untrusted] == {
+        "sensitivity": "normal",
         "provenance": {"trusted": False},
     }
+    assert "private_note" not in result.source_metadata[untrusted]
 
     ans = eng.grounded_recall(
         "Which authentication standard is used for API requests?",
@@ -438,6 +443,40 @@ def test_grounded_honors_legacy_untrusted_marker_stored_only_in_metadata():
 
 
 # ── service-layer wiring (validation + JSON shape) ───────────────────────────────
+def test_jev_advisory_cannot_override_the_deterministic_abstain_gate(monkeypatch):
+    """A remote adviser must never admit sub-floor evidence or write to the store.
+
+    Jev is strictly advisory: it may report `would_rescue`, but `grounded` must stay
+    False and `grounded_recall` must not reinforce a memory below the floor.
+    """
+    class _RescueBackend:
+        def verify_grounded_support_result(self, *args, **kwargs):
+            return type("R", (), {
+                "status": "decision", "value": True, "confidence": 0.99,
+                "support_probability": 0.99, "fallback_reason": None,
+            })()
+
+    eng = MemoryEngine.create(":memory:")
+    wid = eng.store.get_or_create_workspace("w")
+    rid = eng.store.get_or_create_repo(wid, "r")
+    mid = eng.remember(
+        "The cafeteria serves lunch between noon and two.",
+        workspace_id=wid, repo_id=rid, resolve_conflicts=False,
+    )
+    before = eng.store.get_memory(mid).access_count
+
+    ans = eng.grounded_recall(
+        "Which authentication standard is used for API requests?",
+        workspace_id=wid, repo_id=rid, reinforce=True,
+        decision_backend=_RescueBackend(), allow_remote=True,
+        data_classification="internal",
+    )
+
+    assert ans.grounded is False
+    assert ans.abstained is True
+    assert ans.citations == []
+    assert eng.store.get_memory(mid).access_count == before
+
 
 def test_service_grounded_recall_shape():
     svc = MemoryService.create(":memory:")

@@ -49,6 +49,7 @@ def test_refresh_rotates_saved_credential_and_binds_client_workspace(monkeypatch
         }
 
     monkeypatch.setattr(cloud_session, "_post_refresh", refresh)
+    family = cloud_session.credential_family_fingerprint()
     result = cloud_session.access_for_workspace("ws_client_1")
     assert result == (
         "short-lived-access",
@@ -62,6 +63,15 @@ def test_refresh_rotates_saved_credential_and_binds_client_workspace(monkeypatch
         "member",
     )]
     assert writes[0]["refresh_credential"] == "rotated-refresh"
+    saved.update(writes[0])
+    assert family and cloud_session.credential_family_fingerprint() == family
+    cloud_session.save_bootstrap(
+        {"refresh_credential": "new-member-refresh", "organization_id": "org_1"},
+        control_url="https://control.example.test",
+    )
+    saved.clear()
+    saved.update(writes[-1])
+    assert cloud_session.credential_family_fingerprint() != family
 
 
 def test_direct_access_token_path_never_reads_refresh_state(monkeypatch) -> None:
@@ -74,11 +84,47 @@ def test_direct_access_token_path_never_reads_refresh_state(monkeypatch) -> None
         "_load",
         lambda: (_ for _ in ()).throw(AssertionError("refresh state must not be read")),
     )
-    assert cloud_session.access_for_workspace("ws") == (
+    binding = cloud_session.BillingDenialBinding()
+    assert cloud_session.access_for_workspace("ws", billing_denial_binding=binding) == (
         "direct-token",
         "org_direct",
         "https://compute.example.test",
     )
+    assert cloud_session.record_billing_denial(binding=binding) is False
+
+
+@pytest.mark.parametrize("refresh_denied", [False, True])
+@pytest.mark.parametrize("reconnected", [False, True])
+def test_managed_denial_only_changes_the_session_used_by_the_request(
+    monkeypatch, refresh_denied, reconnected,
+) -> None:
+    monkeypatch.delenv("ENGRAPHIS_CLOUD_ACCESS_TOKEN", raising=False)
+    saved = {
+        "organization_id": "fixture-org",
+        "control_url": "https://control.example.test",
+        "refresh_credential": "original-fixture",
+        "plan": "team",
+        "cloud_access_active": True,
+    }
+    cloud_session._save(saved)
+    monkeypatch.setattr(cloud_session, "_reachable_cloud_base_url", lambda url: url)
+
+    def refresh(*args, **kwargs):
+        if refresh_denied:
+            raise cloud_session.CloudSessionError("fixture denial", status=402)
+        return {"access_token": "fixture-access", "refresh_credential": "rotated-fixture"}
+
+    monkeypatch.setattr(cloud_session, "_post_refresh", refresh)
+    binding = cloud_session.BillingDenialBinding()
+    if refresh_denied:
+        with pytest.raises(cloud_session.CloudSessionError, match="fixture denial"):
+            cloud_session.access_for_workspace(None, require_compute=False, billing_denial_binding=binding)
+    else:
+        cloud_session.access_for_workspace(None, require_compute=False, billing_denial_binding=binding)
+    if reconnected:
+        cloud_session._save({**saved, "refresh_credential": "reconnected-fixture"})
+    assert cloud_session.record_billing_denial(binding=binding) is (not reconnected)
+    assert cloud_session._load()["cloud_access_active"] is reconnected
 
 
 def test_environment_refresh_honors_explicit_device_subject(monkeypatch) -> None:
