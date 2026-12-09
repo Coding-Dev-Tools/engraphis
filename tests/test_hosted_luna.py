@@ -1,11 +1,12 @@
 """Offline contracts for the guarded hosted Luna adapter."""
 from __future__ import annotations
 
+from contextlib import ExitStack, suppress
 import json
 import os
+import socket
 import subprocess
 import sys
-import time
 
 import pytest
 
@@ -108,38 +109,52 @@ def test_agent_fails_closed_at_call_ceiling_and_wrong_model():
         wrong("q", "c")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process groups are required")
-def test_worker_timeout_terminates_sdk_descendants(tmp_path, monkeypatch):
+def test_worker_timeout_terminates_sdk_descendants(monkeypatch):
     """A timed-out SDK worker must not leave a billable child process behind."""
-    ready = tmp_path / "ready"
-    survived = tmp_path / "survived"
-    original_popen = subprocess.Popen
-    worker = (
-        "from pathlib import Path; import subprocess, sys, time; "
-        "ready, survived = sys.argv[1:]; "
-        "subprocess.Popen([sys.executable, '-c', "
-        "'from pathlib import Path; import sys, time; time.sleep(0.2); "
-        "Path(sys.argv[1]).write_text(\\\"survived\\\")', survived], "
-        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
-        "Path(ready).write_text('ready'); time.sleep(5)"
+    descendant = (
+        "import socket, sys\n"
+        "with socket.create_connection(('127.0.0.1', int(sys.argv[1]))) as peer:\n"
+        "    peer.recv(1)\n"
     )
+    worker = (
+        "import subprocess, sys\n"
+        "sys.stdin.readline()\n"
+        "subprocess.run([sys.executable, '-c', sys.argv[2], sys.argv[1]], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+    )
+    with socket.socket() as listener, ExitStack() as sockets:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(10)
+        port = str(listener.getsockname()[1])
+        peer = None
 
-    def worker_popen(_args, **kwargs):
-        assert kwargs["start_new_session"] is True
-        process = original_popen(
-            [sys.executable, "-c", worker, str(ready), str(survived)], **kwargs,
-        )
-        deadline = time.monotonic() + 2
-        while not ready.exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert ready.exists(), "test worker did not start"
-        return process
+        class WorkerProcess(subprocess.Popen):
+            def __init__(self, args, **kwargs):
+                if args[-1] == "--_worker":
+                    if os.name != "nt":
+                        assert kwargs["start_new_session"] is True
+                    args = [sys.executable, "-c", worker, port, descendant]
+                super().__init__(args, **kwargs)
 
-    monkeypatch.setattr(hosted_luna.subprocess, "Popen", worker_popen)
-    with pytest.raises(hosted_luna.HostedTransportError, match="timed out"):
-        hosted_luna.CodexLunaAgent._invoke("prompt", 0.05)
-    time.sleep(0.3)
-    assert not survived.exists()
+            def communicate(self, input=None, timeout=None):
+                nonlocal peer
+                if input is not None:
+                    # Containment is established. Start the child before timing the call.
+                    self.stdin.write("\n")
+                    self.stdin.flush()
+                    connection, _ = listener.accept()
+                    peer = sockets.enter_context(connection)
+                    peer.settimeout(10)
+                return super().communicate(input=input, timeout=timeout)
+
+        monkeypatch.setattr(hosted_luna.subprocess, "Popen", WorkerProcess)
+        with pytest.raises(hosted_luna.HostedTransportError, match="timed out"):
+            hosted_luna.CodexLunaAgent._invoke("prompt", 0.05)
+        assert peer is not None
+        # A surviving descendant keeps its connection open until this test closes it.
+        with suppress(ConnectionResetError):
+            assert peer.recv(1) == b""
 
 
 def test_windows_timeout_terminates_job_and_keeps_tree_kill_fallback(monkeypatch):
