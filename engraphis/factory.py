@@ -53,9 +53,12 @@ def _backend_identity(backend: Any, *, configured: str = "") -> dict:
     """Return the configured vs resolved identity for one constructed backend."""
     resolved = type(backend).__name__ if backend is not None else "none"
     identity = str(getattr(backend, "embedding_identity", "") or "") if backend is not None else ""
+    device = str(getattr(backend, "device", "") or "").strip() if backend is not None else ""
     info: dict = {"configured": configured, "resolved": resolved}
     if identity:
         info["identity"] = identity
+    if device:
+        info["device"] = device
     return info
 
 
@@ -126,6 +129,7 @@ def create_memory_engine(
     engine_cls=None,
     embed_model: Optional[str] = None,
     embed_revision: Optional[str] = None,
+    embed_device: Optional[str] = None,
     require_immutable_models: Optional[bool] = None,
     embed_dim: int = 384,
     vector_backend: str = "numpy",
@@ -181,17 +185,48 @@ def create_memory_engine(
         raise
     owned = []
     try:
-        embedder = get_embedder(
-            embed_model,
-            embed_dim,
-            revision=embed_revision,
-            require_immutable_models=require_immutable_models,
-            require_exact=require_exact_backends,
-        )
+        embedder_kwargs: dict[str, Any] = {
+            "revision": embed_revision,
+            "require_immutable_models": require_immutable_models,
+            "require_exact": require_exact_backends,
+        }
+        if embed_device is not None:
+            embedder_kwargs["device"] = embed_device
+        embedder = get_embedder(embed_model, embed_dim, **embedder_kwargs)
         owned.append(embedder)
 
+        try:
+            resolved_dim = embedder.dim
+        except Exception as exc:  # noqa: BLE001 - degrade remote dim probe outage when non-strict
+            if require_exact_backends:
+                raise
+            from engraphis.backends.embedder_st import DeterministicEmbedder
+
+            missing_httpx = isinstance(exc, ModuleNotFoundError) and getattr(exc, "name", None) == "httpx"
+            reason = (
+                "configured remote embedder requires httpx (install engraphis[server] or httpx); "
+                "semantic vector retrieval and semantic grounding are disabled"
+                if missing_httpx
+                else (
+                    "configured remote embedding endpoint was unreachable during startup; "
+                    "semantic vector retrieval and semantic grounding are disabled"
+                )
+            )
+            logging.getLogger("engraphis").warning(
+                "Configured embedder dimension probe failed (%s); falling back to %d-dim "
+                "deterministic embedder",
+                type(exc).__name__,
+                embed_dim,
+            )
+            embedder = DeterministicEmbedder(
+                embed_dim,
+                semantic_support_reason=reason,
+            )
+            owned.append(embedder)
+            resolved_dim = embedder.dim
+
         index = get_vector_index(
-            store, dim=embedder.dim, prefer=effective_vector_backend,
+            store, dim=resolved_dim, prefer=effective_vector_backend,
         )
         owned.append(index)
 
@@ -226,27 +261,77 @@ def create_memory_engine(
         if supervisor is not None:
             owned.append(supervisor)
 
+        llm_query_planner = None
         if query_planner is None:
-            selected_decision_backend = settings.decision_backend.strip().lower()
-            if selected_decision_backend in {"managed", "auto"}:
-                # Managed Jev supports fixed review workflows, not route selection.
-                # Do not inspect or refresh Cloud credentials for a planner call,
-                # and never switch an included managed request to paid BYOK.
-                jev_client = None
-            else:
-                jev_client, _jev_provider = select_decision_client(
-                    selected_decision_backend,
+            planner_mode = os.environ.get("ENGRAPHIS_QUERY_PLANNER", "auto").strip().lower() or "auto"
+            if planner_mode == "deterministic":
+                from engraphis.core.query_planner import DeterministicQueryPlanner
+                query_planner = DeterministicQueryPlanner()
+            elif planner_mode == "llm":
+                from engraphis.backends.query_planner import LLMQueryPlanner
+                from engraphis.llm.client import LLMClient
+                llm_client = LLMClient()
+                if getattr(llm_client, "has_credentials", bool(getattr(llm_client, "api_key", ""))):
+                    owned.append(llm_client)
+                    llm_query_planner = LLMQueryPlanner(llm_client)
+                else:
+                    _close_quietly(llm_client)
+                    if require_exact_backends:
+                        raise RuntimeError("ENGRAPHIS_QUERY_PLANNER=llm requires LLM credentials")
+            if query_planner is None:
+                jev_client, _ = select_decision_client(settings.decision_backend.strip().lower())
+                query_planner = JevAssistedQueryPlanner(
+                    decision_backend=JevDecisionBackend(client=jev_client, model=settings.decision_model),
                 )
-            jev_backend = JevDecisionBackend(
-                client=jev_client, model=settings.decision_model,
-            )
-            query_planner = JevAssistedQueryPlanner(decision_backend=jev_backend)
+            if planner_mode == "auto" and llm_query_planner is None:
+                try:
+                    from engraphis.backends.query_planner import LLMQueryPlanner
+                    from engraphis.llm.client import LLMClient, auto_managed_llm_selected
+                    if settings.llm_api_key or auto_managed_llm_selected():
+                        llm_client = LLMClient()
+                        if getattr(llm_client, "has_credentials", bool(getattr(llm_client, "api_key", ""))):
+                            owned.append(llm_client)
+                            llm_query_planner = LLMQueryPlanner(llm_client)
+                        else:
+                            _close_quietly(llm_client)
+                except Exception:
+                    pass
 
-        def _auto_managed_extractor():
-            from engraphis.llm.client import LLMClient, auto_managed_extractor_allowed
+        def _managed_llm_allowance_ok(priority: str = "interactive") -> bool:
+            planner_client = getattr(llm_query_planner, "llm", None)
+            if planner_client is not None and getattr(planner_client, "provider", "") != "managed":
+                return True
+            try:
+                import importlib
+                mod = importlib.import_module("engraphis.llm.budget")
+                allowed, _reason = mod.managed_allowance_tracker().can_call(priority=priority)
+                return allowed is True
+            except ModuleNotFoundError:
+                # Budget tracker module not installed/merged yet; do not break managed calls.
+                return True
+            except Exception:
+                return False
+
+        def _auto_managed_extractor(text: Optional[str] = None):
+            from engraphis.llm.budget import should_llm_extract
+            from engraphis.llm.client import (
+                auto_managed_extractor_allowed,
+                get_shared_managed_llm_client,
+                managed_admission,
+            )
             if not auto_managed_extractor_allowed():
                 return None
-            return get_extractor("llm_structured", llm=LLMClient(provider="managed"))
+            # Short atomic facts gain nothing from extraction; skip the allowance spend.
+            if text is not None and not should_llm_extract(text)[0]:
+                return None
+            llm = get_shared_managed_llm_client(profile="fast", default_priority="background")
+            # Ingest is background work: keep the interactive reserve, and let the
+            # admission check re-read usage once the rolling window has freed calls.
+            if text is not None and not managed_admission(
+                "background", http=getattr(llm, "_http", None)
+            )[0]:
+                return None
+            return get_extractor("llm_structured", llm=llm)
 
         auto_extractor_factory = (
             None
@@ -268,6 +353,8 @@ def create_memory_engine(
             allow_automatic_critical_retention=allow_automatic_critical_retention,
             graph_traversal_policy=graph_traversal_policy,
             query_planner=query_planner,
+            llm_query_planner=llm_query_planner,
+            allowance_check=_managed_llm_allowance_ok,
             code_indexer_factory=get_code_indexer,
             code_language_detector=detect_lang,
             code_source_iterator=iter_source_files,
