@@ -2,6 +2,29 @@
 export const SMART_SCHEMAS = {
   "engraphis_conflict_review": {
     "properties": {
+      "advisory_triage": {
+        "default": false,
+        "description": "Advisory Jev triage.",
+        "type": "boolean"
+      },
+      "allow_remote": {
+        "default": false,
+        "description": "Allow remote Jev triage.",
+        "type": "boolean"
+      },
+      "data_classification": {
+        "anyOf": [
+          {
+            "maxLength": 16,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "'public'|'internal'."
+      },
       "limit": {
         "default": 50,
         "description": "Max total items (1-100).",

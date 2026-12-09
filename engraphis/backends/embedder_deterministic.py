@@ -45,6 +45,8 @@ class DeterministicEmbedder:
 
     supports_semantic_search = False
     embedding_mode = "lexical_hashing"
+    # Hashing runs in-process; no text ever leaves the machine.
+    is_remote = False
     _DEFAULT_SEMANTIC_SUPPORT_REASON = (
         "deterministic feature hashing captures lexical overlap only; semantic vector "
         "retrieval and semantic grounding are disabled"
