@@ -30,7 +30,7 @@ body:
     attributes:
       label: Engraphis version
       description: Output of `python -c "import engraphis; print(engraphis.__version__)"` or PyPI version.
-      placeholder: "1.7.14"
+      placeholder: "1.8.0"
     validations:
       required: true
   - type: input

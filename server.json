@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://engraphis.com/10-minute-test",
-  "version": "1.7.14",
+  "version": "1.8.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "engraphis",
-      "version": "1.7.14",
+      "version": "1.8.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -23,7 +23,7 @@
         {
           "type": "named",
           "name": "--with",
-          "value": "engraphis[mcp]==1.7.14"
+          "value": "engraphis[mcp]==1.8.0"
         }
       ],
       "packageArguments": [

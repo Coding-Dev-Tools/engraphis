@@ -31,11 +31,10 @@ engraphis-init --prefetch
 claude mcp add engraphis -- engraphis-mcp
 ```
 
-Want a quick zero-config proof first? `engraphis-audit` is new in the next release (after 1.7.14); until it is on PyPI, run it from GitHub. Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
+Want a quick zero-config proof first? Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
 
 ```bash
-uvx --from engraphis engraphis-audit   # next release, after 1.7.14
-uvx --from git+https://github.com/Coding-Dev-Tools/engraphis@ea21447c67c405339d2766d3a2875997fcb2eda7 engraphis-audit --repo .   # pinned preview until the next release
+uvx --from engraphis engraphis-audit --repo .
 ```
 
 Or install persistently with `uv tool install "engraphis[mcp]"` or `pipx install "engraphis[mcp]"`.
@@ -120,7 +119,7 @@ Pro is $10/month or $100/year for one owner. Team is $20/seat/month or $200/seat
 The current registered artifact contains three deterministic offline fixture runs. It separates context size, retrieval quality, and grounded decision checks; these small fixtures do not establish general task performance.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/1e1ebca24ef25a67cb3b4a1128723a8a53ddf439/docs/images/context-efficiency.svg" alt="Three registered offline fixtures: structure-aware chunking reduced mean retrieved context from 740.3 to 214.3 tokens per question (71.1%, 18 questions); the serialized JSON-shape proxy fell from 24,590 to 11,138 tokens across 26 payload samples and 260 recalls. Candidate and packed retrieval quality (Recall@5, Hit@5, and answer-token recall) are shown separately (each 1.000). Grounded checks show 5/5 answerable queries grounded and 6/6 abstention queries rejected, including a 1/1 quarantined-evidence probe; 11/11 decisions were correct. MCP transport and provider billing were not measured. Artifact SHA-256 prefix 821bb566ae01; see the benchmark guide for the full checksum." width="100%">
+  <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/1e1ebca24ef25a67cb3b4a1128723a8a53ddf439/docs/images/context-efficiency.svg" alt="Three registered offline fixtures: structure-aware chunking reduced mean retrieved context from 740.3 to 214.3 tokens per question (71.1%, 18 questions); the serialized JSON-shape proxy fell from 24,590 to 11,138 tokens across 26 payload samples and 260 recalls. Candidate and packed retrieval quality (Recall@5, Hit@5, and answer-token recall) are shown separately (each 1.000). Grounded checks show 5/5 answerable queries grounded and 6/6 abstention queries rejected, including a 1/1 quarantined-evidence probe; 11/11 decisions were correct. MCP transport and provider billing were not measured. Artifact SHA-256 prefix bdb20d211d0d; see the benchmark guide for the full checksum." width="100%">
   <br>
   <sup>Three offline fixtures separate context reduction, candidate and packed retrieval quality, and grounded behavior. The chart shows the artifact checksum prefix; see the benchmark guide for the full checksum and reproduction steps.</sup>
 </p>
