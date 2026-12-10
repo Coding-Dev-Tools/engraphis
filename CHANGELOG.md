@@ -3,7 +3,19 @@
 All notable changes to Engraphis are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions use SemVer.
 
-## [Unreleased]
+## [1.8.0] - 2026-12-09
+
+Candidate package version: **1.8.0**. Publication and hosted-service qualification remain separate.
+
+- Upgrade the Smart MCP server surface with full parameter documentation coverage across all 9
+  tools, 3 built-in MCP prompts (`engraphis_project_briefing`, `engraphis_session_handoff`,
+  `engraphis_governance_audit`), 2 read-only MCP resources (`engraphis://protocol`,
+  `engraphis://workspaces`), and aligned skill docs.
+- Add an opt-in NVIDIA NIM remote embedding provider alongside fail-closed local-only guards for
+  secret memories.
+- Wire Jev and external AI across query routing, retention, grounded citations, conflict review,
+  and consolidation, with vendor-neutral managed AI messaging, live quota visibility, and
+  automatic entitlement cache recovery for explicit managed providers.
 
 - Connect an installation to Engraphis Cloud from the dashboard: **Connect with token** (Manage →
   Plans & billing, and the Engraphis Cloud preferences card) redeems a pasted device connect token
@@ -57,7 +69,8 @@ All notable changes to Engraphis are documented here. Format loosely follows
   `ENGRAPHIS_TEAM_URL`, `ENGRAPHIS_TEAM_TOKEN` + `ENGRAPHIS_TEAM_TOKEN_ORIGIN`, or by default the
   connected cloud session (refreshed once on HTTP 401). See `docs/SYNC.md`.
 
-- **Release order:** deploy engraphis-cloud#170 before releasing this client. Older servers
+- **Server compatibility:** requires `engraphis-cloud#170` (merged) for full `fast` profile, JSON
+  `response_format`, and `next_release_at`/`Retry-After` support. Older servers
   reject the `fast` profile and JSON `response_format` (the client retries once with `auto` and
   plain JSON, then remembers per process; rejected requests spend no allowance) and send neither
   `next_release_at` nor `Retry-After` on the allowance `429` (the breaker then holds 60 seconds).
