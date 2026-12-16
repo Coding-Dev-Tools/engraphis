@@ -1,0 +1,58 @@
+name: Publish Engraphis 1.8.0 to MCP Registry
+
+on:
+  push:
+    branches: [distribution/mcp-registry-v1.8.0]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'Coding-Dev-Tools/engraphis' &&
+      github.ref == 'refs/heads/distribution/mcp-registry-v1.8.0' &&
+      github.event.created == true &&
+      github.event.deleted == false &&
+      github.event.forced == false &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      id-token: write
+    steps:
+      - name: Publish only the existing verified release
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REPOSITORY" == Coding-Dev-Tools/engraphis && "$GITHUB_REF" == refs/heads/distribution/mcp-registry-v1.8.0 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          jq -e --arg sha "$GITHUB_SHA" '.created == true and .deleted == false and .forced == false and .before == "0000000000000000000000000000000000000000" and .after == $sha' "$GITHUB_EVENT_PATH" >/dev/null
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/engraphis-mcp.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cd "$work"
+          export HOME="$work/home"
+          mkdir -p "$HOME"
+          registry=https://registry.modelcontextprotocol.io
+          endpoint="$registry/v0.1/servers/io.github.Coding-Dev-Tools%2Fengraphis/versions/1.8.0"
+          request=(curl --proto '=https' --proto-redir '=https' --max-time 25 --silent --show-error)
+          code=$("${request[@]}" --output registry.json --write-out '%{http_code}' "$endpoint")
+          case "$code" in
+            200)
+              jq -e '.server.name == "io.github.Coding-Dev-Tools/engraphis" and .server.version == "1.8.0"' registry.json >/dev/null
+              echo 'Exact version already exists; nothing published.'
+              exit 0
+              ;;
+            404) jq -e '.status == 404 and .detail == "Server not found"' registry.json >/dev/null ;;
+            *) echo "Unexpected Registry read status: $code" >&2; exit 1 ;;
+          esac
+          "${request[@]}" --fail --location --output server.json https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/8054ebac6c3a4e558f995352c2b60918de18e04d/server.json
+          printf '%s  server.json\n' aa05116f8bdef5cfa0f34e6bc79d4abd771a21eb98db9c635906d34c2c4879c6 | sha256sum --check --strict
+          "${request[@]}" --fail --location --output publisher.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.33/mcp-publisher_linux_amd64.tar.gz
+          printf '%s  publisher.tar.gz\n' 826bc9bcb14468966d32860c3009b1f47457ada2a07315d33e7a48efebb423d2 | sha256sum --check --strict
+          tar -xzf publisher.tar.gz -- mcp-publisher
+          ./mcp-publisher login github-oidc --registry "$registry"
+          ./mcp-publisher publish --retry-timeout 0 server.json
+          "${request[@]}" --fail --output registry.json "$endpoint"
+          jq -e '.server.name == "io.github.Coding-Dev-Tools/engraphis" and .server.version == "1.8.0" and ._meta["io.modelcontextprotocol.registry/official"].status == "active"' registry.json >/dev/null
+          echo 'Verified active Engraphis 1.8.0 Registry listing.'
