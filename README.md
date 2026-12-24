@@ -6,6 +6,8 @@
 [![GitHub stars](https://img.shields.io/github/stars/Coding-Dev-Tools/engraphis.svg?style=social)](https://github.com/Coding-Dev-Tools/engraphis/stargazers)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/LICENSE)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-coding-dev-tools-engraphis-ae379e77/badge.svg)](https://www.tensorblock.co/mcp/servers/github-coding-dev-tools-engraphis-ae379e77)
+
 **Your coding agent can explain the code. Can it prove why?**
 
 Open a fresh coding-agent session in a repo you know and ask why one architectural decision was made. If it answers confidently with no citation, it is improvising, not remembering. Engraphis stores scoped project knowledge in local SQLite, keeps bi-temporal history instead of silently overwriting it, and returns bounded context with citations, or abstains when the evidence is weak. The local core is Apache-2.0 and works offline with zero cloud account or default telemetry.
