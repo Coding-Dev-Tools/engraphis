@@ -132,7 +132,7 @@ def test_advanced_query_planning_stays_in_architecture_docs():
     guidance = "`planning=\"auto\"` keeps the original query"
 
     assert (
-            "[Architecture and query planning](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/"
+            "[Architecture and query planning](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/"
             "docs/ARCHITECTURE_V3.md#query-planning)"
         in readme
     )
@@ -147,7 +147,7 @@ def test_pi_and_public_write_review_details_stay_in_supporting_docs():
     review_guide = _text("docs/WRITE_REVIEW.md")
 
     assert (
-            "[Pi extension](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/"
+            "[Pi extension](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/"
             "integrations/pi/README.md)"
         in readme
     )
