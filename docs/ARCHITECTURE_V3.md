@@ -151,6 +151,8 @@ engraphis-graph install-merge-driver --root .
 
 ## Optional resource tools
 
+The recommended full local install is `pip install "engraphis[all]"` (Python 3.10+). The following dependency-minimal extras are advanced alternatives for resource-specific installations.
+
 ```bash
 pip install "engraphis[documents]"      # PDF + image OCR bindings
 pip install "engraphis[transcription]"  # faster-whisper

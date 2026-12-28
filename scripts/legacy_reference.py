@@ -44,7 +44,7 @@ def main(argv=None) -> None:
 
         reference_app = create_legacy_reference_app(legacy_db_path=args.legacy_db)
     except (ImportError, ModuleNotFoundError):
-        parser.exit(1, "Error: the server extra is required: pip install 'engraphis[server]'\n")
+        parser.exit(1, "Error: the server extra is required: pip install 'engraphis[all]'\n")
     except RuntimeError as exc:
         parser.exit(2, "Error: %s\n" % exc)
 

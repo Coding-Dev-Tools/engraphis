@@ -52,7 +52,7 @@ def main(argv=None) -> int:
         from engraphis.read_only_api import create_read_only_app
     except ImportError as exc:
         raise SystemExit(
-            "The server extra is required: pip install \"engraphis[server]\""
+            "The server extra is required: pip install \"engraphis[all]\""
             " (needs Python 3.10+)"
         ) from exc
     uvicorn.run(create_read_only_app(token=token, host_names=(args.host,)),

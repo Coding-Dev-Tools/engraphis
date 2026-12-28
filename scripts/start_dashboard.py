@@ -230,7 +230,7 @@ def _startup_error(exc: BaseException, db: str) -> str:
             "Run engraphis-init --check for diagnostics."
         )
     if isinstance(exc, (ImportError, ModuleNotFoundError)):
-        return ("The server extra is required: pip install \"engraphis[server]\""
+        return ("The server extra is required: pip install \"engraphis[all]\""
                 " (needs Python 3.10+)")
     if isinstance(exc, (sqlite3.Error, OSError)):
         if isinstance(exc, sqlite3.OperationalError) and any(

@@ -93,7 +93,7 @@ def test_dashboard_missing_server_extra_does_not_print_db_path(monkeypatch, caps
     assert exc.value.code == 1
     output = capsys.readouterr()
     assert sensitive not in output.out + output.err
-    assert 'pip install "engraphis[server]"' in output.err
+    assert 'pip install "engraphis[all]"' in output.err
 
 
 def test_approval_cli_uses_configured_memory_service_factory(monkeypatch):
