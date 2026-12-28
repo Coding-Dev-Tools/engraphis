@@ -103,7 +103,7 @@ class EngraphisMcpClient:
         if re.search(r"python 3\.10|requires python 3\.10", d, re.I):
             return "The Engraphis MCP server requires Python 3.10 or later."
         if re.search(r"no module named ['\"]?mcp", d, re.I):
-            return "The Engraphis MCP dependency is missing. Install `engraphis[mcp]>=1.5,<2`."
+            return "The Engraphis MCP dependency is missing. Install `engraphis[all]>=1.5,<2`."
         if re.search(r"no module named ['\"]?engraphis", d, re.I):
             return "Engraphis is not installed for the configured MCP command."
         return None

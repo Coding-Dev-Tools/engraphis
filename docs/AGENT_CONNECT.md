@@ -9,7 +9,7 @@ Those capabilities live in **Engraphis Team Cloud**.
 For one person on one machine, run the local MCP server. No hosted account is required:
 
 ```bash
-pip install "engraphis[mcp]"
+pip install "engraphis[all]"
 engraphis-init
 claude mcp add engraphis -- engraphis-mcp
 ```
@@ -36,7 +36,7 @@ For a local MCP client that requires HTTP rather than stdio, install the same `m
 the packaged loopback server:
 
 ```bash
-pip install "engraphis[mcp]"
+pip install "engraphis[all]"
 engraphis-mcp-http                 # Smart MCP at http://127.0.0.1:8711/mcp
 # equivalent: engraphis mcp-http
 ```
@@ -119,7 +119,7 @@ other hook as it was. Before each change it copies the previous file to
 `<file>.bak-engraphis-<UTC timestamp>`; a reinstall that changes nothing writes nothing. Settings
 files reached through a symlink or an NTFS junction are refused. The installer also refuses to pin
 hooks to an interpreter inside a uv/uvx cache, which uv may delete at any time; install Engraphis
-into a persistent environment (for example `uv tool install engraphis`) or pass `--force`.
+into a persistent environment (for example `uv tool install "engraphis[all]"`) or pass `--force`.
 
 The hooks open the same database as the MCP server: `ENGRAPHIS_DB_PATH` from the host process
 environment or from the owner-private `~/.engraphis/config.env` (or the file named by

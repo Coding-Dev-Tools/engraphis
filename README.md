@@ -22,22 +22,22 @@ Open a fresh coding-agent session in a repo you know and ask why one architectur
 
 ## Install and connect an agent in four commands
 
-The MCP server and `[all]` extras need Python 3.10 or newer. The NumPy-only core and `engraphis-audit` still support Python 3.9+.
+The default installation is the full local product, `pip install "engraphis[all]"` (Python 3.10 or newer). The NumPy-only core and `engraphis-audit` still support Python 3.9+.
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 claude mcp add engraphis -- engraphis-mcp
 ```
 
-Want a quick zero-config proof first? Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
+Want an optional standalone audit without installing the full product? Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
 
 ```bash
 uvx --from engraphis engraphis-audit --repo .
 ```
 
-Or install persistently with `uv tool install "engraphis[mcp]"` or `pipx install "engraphis[mcp]"`.
+Or install persistently with `uv tool install "engraphis[all]"` or `pipx install "engraphis[all]"`.
 
 `engraphis-init` writes a local config, generates an API token, and prints ready-to-paste setup for Claude Code, Codex, Cursor, Cline, Zed, and Windsurf. Run `engraphis-init --prefetch` once afterwards to pre-cache the local embedding model so MCP clients never time out on first boot. Use the exact command printed by `engraphis-init` for your machine, including the database path.
 
@@ -53,7 +53,7 @@ Optional passive memory: `engraphis hooks install --client claude` (or `cursor`,
 - [Zed recipe](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/recipes/zed.md)
 - [Windsurf recipe](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/recipes/windsurf.md)
 
-Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/AGENT_CONNECT.md) for shared loopback HTTP bridging (`engraphis-mcp-http`) and full setup.
+Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/AGENT_CONNECT.md) for shared loopback HTTP bridging (`engraphis-mcp-http`) and full setup.
 
 </details>
 
@@ -61,11 +61,10 @@ Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/
 <summary>Prefer the full local dashboard or the graph view?</summary>
 
 ```bash
-python -m pip install "engraphis[all]"
 engraphis-dashboard
 ```
 
-The dashboard opens at [http://127.0.0.1:8700](http://127.0.0.1:8700). The `[all]` extra adds the embedding model, document import, and transcription dependencies. Most coding-agent users only need `[mcp]`. Local use needs no cloud account or API key.
+The dashboard opens at [http://127.0.0.1:8700](http://127.0.0.1:8700). The `[all]` extra adds the embedding model, document import, and transcription dependencies. This is the recommended full local installation for coding agents and dashboard users. For advanced dependency-minimal deployments only, the `[mcp]` extra is available separately. Local use needs no cloud account or API key.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/522def372c45a26d46bc7a05829964ae0240f3a9/docs/images/knowledge-graph.png" alt="Engraphis local knowledge graph showing relationships between remembered entities" width="100%">

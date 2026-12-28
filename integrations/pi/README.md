@@ -31,7 +31,7 @@ Install Engraphis 1.5.x with Python 3.10 or later. Version 1.5 introduced the
 nine-tool Smart MCP contract required by this extension:
 
 ```bash
-python -m pip install --upgrade "engraphis[mcp]>=1.5,<2"
+python -m pip install --upgrade "engraphis[all]>=1.5,<2"
 ```
 
 When published, install the Pi package:

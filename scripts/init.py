@@ -267,8 +267,8 @@ def cmd_check(*, json_output: bool = False) -> int:
         report("numpy", "ok", "numpy (required core)")
 
     for mod, label, hint in [
-        ("mcp", "MCP server extra", 'pip install "engraphis[mcp]"'),
-        ("fastapi", "REST/Inspector extra", 'pip install "engraphis[server]"'),
+        ("mcp", "MCP server extra", 'pip install "engraphis[all]"'),
+        ("fastapi", "REST/Inspector extra", 'pip install "engraphis[all]"'),
         ("sentence_transformers", "real embeddings",
          "optional - deterministic offline embedder is the fallback"),
         ("tree_sitter", "AST code indexing",

@@ -40,12 +40,12 @@ def _dependency_error() -> str:
     if sys.version_info < (3, 10):
         return (
             "The Engraphis MCP server requires Python 3.10 or newer.\n"
-            "Create a Python 3.10+ environment, then run: pip install \"engraphis[mcp]\""
+            "Create a Python 3.10+ environment, then run: pip install \"engraphis[all]\""
         )
     if importlib.util.find_spec("mcp") is None:
         return (
             "The 'mcp' package is required to run the Engraphis MCP server.\n"
-            "Install it with: pip install \"engraphis[mcp]\""
+            "Install it with: pip install \"engraphis[all]\""
         )
     return ""
 

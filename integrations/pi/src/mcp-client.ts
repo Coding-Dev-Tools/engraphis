@@ -139,7 +139,7 @@ export class EngraphisMcpClient {
 			return "The Engraphis MCP server requires Python 3.10 or later.";
 		}
 		if (/no module named ["']?mcp/i.test(this.diagnostic)) {
-			return "The Engraphis MCP dependency is missing. Install `engraphis[mcp]>=1.5,<2`.";
+			return "The Engraphis MCP dependency is missing. Install `engraphis[all]>=1.5,<2`.";
 		}
 		if (/no module named ["']?engraphis/i.test(this.diagnostic)) {
 			return "Engraphis is not installed for the configured MCP command.";
@@ -334,5 +334,5 @@ export function safeErrorMessage(error: unknown): string {
 			return error.message;
 		}
 	}
-	return "Engraphis is unavailable. Verify `pip install \"engraphis[mcp]>=1.5,<2\"` and ENGRAPHIS_MCP_COMMAND.";
+	return "Engraphis is unavailable. Verify `pip install \"engraphis[all]>=1.5,<2\"` and ENGRAPHIS_MCP_COMMAND.";
 }

@@ -91,7 +91,7 @@ This is the "get the pipes connected" part. Three steps: install the server, reg
 Engraphis is a Python package. Install the MCP variant:
 
 ```bash
-pip install "engraphis[mcp]"
+pip install "engraphis[all]"
 ```
 
 Then run the one-time initializer, which writes the owner-private
@@ -395,7 +395,7 @@ engraphis_session(action="end", session_id=..., outcome="shipped",
 | Agent remembers, dashboard shows nothing | Server and dashboard point at different DB files | Pin the same absolute `ENGRAPHIS_DB_PATH` in both the MCP `environment` and the dashboard. |
 | `needs_auth` / OAuth prompts | You configured a `remote` (HTTP) server | For local use, `type` must be `local` (STDIO); remove any `url`/OAuth config. |
 | Tool call blocked every time | Approval prompt not auto-approved | Click **Approve Always**, or add the tool to the `permission` key (3.4). |
-| `mcp` package missing error on launch | Installed `engraphis` core only | Reinstall with `pip install "engraphis[mcp]"`. |
+| `mcp` package missing error on launch | Installed `engraphis` core only | Reinstall with `pip install "engraphis[all]"`. |
 
 If the server itself starts but a specific tool errors, the error string is designed to be actionable and safe (it never leaks internals); read it. It usually names the missing/invalid parameter or an unknown workspace/repo.
 
@@ -404,7 +404,7 @@ If the server itself starts but a specific tool errors, the error string is desi
 ## 8. One-paragraph summary to send back
 
 Kilo Code is an MCP client; Engraphis ships an MCP server (`engraphis-mcp`, local/STDIO).
-"Connecting them" is purely a transport task: `pip install "engraphis[mcp]"`,
+"Connecting them" is purely a transport task: `pip install "engraphis[all]"`,
 `engraphis-init`, then add a `local` server named `engraphis` under the `mcp` key in
 `kilo.jsonc` (`["cmd","/c","engraphis-mcp"]` on Windows, `["engraphis-mcp"]` on
 macOS/Linux), pin `ENGRAPHIS_DB_PATH`, bump `timeout` to 15000, and verify with

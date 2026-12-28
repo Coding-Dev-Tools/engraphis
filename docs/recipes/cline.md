@@ -5,7 +5,7 @@ Connect Cline to Engraphis over local stdio MCP (9 Smart MCP tools, offline SQLi
 ## 1. Install and initialize
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 ```

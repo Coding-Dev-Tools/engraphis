@@ -37,7 +37,7 @@ def test_mcp_runtime_message_requires_newer_python(monkeypatch):
 def test_mcp_runtime_message_checks_optional_dependency(monkeypatch):
     monkeypatch.setattr(mcp_cli.sys, "version_info", (3, 12, 0))
     monkeypatch.setattr(mcp_cli.importlib.util, "find_spec", lambda _name: None)
-    assert 'pip install "engraphis[mcp]"' in mcp_cli._dependency_error()
+    assert 'pip install "engraphis[all]"' in mcp_cli._dependency_error()
 
 
 def test_help_paths_exit_zero_without_starting_servers():

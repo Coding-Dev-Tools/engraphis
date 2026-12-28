@@ -23,7 +23,7 @@
         {
           "type": "named",
           "name": "--with",
-          "value": "engraphis[mcp]==1.8.0"
+          "value": "engraphis[all]==1.8.0"
         }
       ],
       "packageArguments": [

@@ -36,7 +36,7 @@ EXIT_INSTALL_FAILED = 2
 #: Hint printed when ``shutil.which(config.command)`` comes back empty.
 _MISSING_BINARY_HINT = (
     "The Engraphis MCP console script was not found on PATH. "
-    "Install the Smart MCP extra with: pip install \"engraphis[mcp]>=1.5,<2\""
+    "Install the full local Engraphis package with: pip install \"engraphis[all]>=1.5,<2\""
 )
 
 
@@ -115,7 +115,7 @@ def _check(as_json: bool) -> int:
                     "hint": (
                         "The server is reachable but is missing the Smart 9-tool "
                         "surface. Upgrade with: pip install --upgrade "
-                        "\"engraphis[mcp]>=1.5,<2\""
+                        "\"engraphis[all]>=1.5,<2\""
                     ),
                     "command": config.command,
                     "binary": binary_path,
@@ -169,7 +169,7 @@ def _status(as_json: bool) -> int:
                     "error": str(exc),
                     "hint": (
                         f"Could not launch {config.command!r}. "
-                        "Install it with: pip install \"engraphis[mcp]>=1.5,<2\""
+                        "Install it with: pip install \"engraphis[all]>=1.5,<2\""
                     ),
                 },
                 EXIT_MISSING_BINARY,
@@ -182,7 +182,7 @@ def _status(as_json: bool) -> int:
                     "hint": (
                         "The server is reachable but is missing the Smart 9-tool "
                         "surface. Upgrade with: pip install --upgrade "
-                        "\"engraphis[mcp]>=1.5,<2\""
+                        "\"engraphis[all]>=1.5,<2\""
                     ),
                 },
                 EXIT_INCOMPATIBLE,

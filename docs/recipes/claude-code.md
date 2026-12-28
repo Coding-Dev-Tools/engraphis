@@ -5,7 +5,7 @@ Give Claude Code local, scoped, bi-temporal project memory over stdio MCP (Apach
 ## 1. Install and pre-cache local embeddings
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 ```

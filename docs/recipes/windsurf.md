@@ -5,7 +5,7 @@ Connect Windsurf Cascade to Engraphis for local, bi-temporal repository memory w
 ## 1. Install and initialize
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 ```

@@ -209,7 +209,7 @@ state in the URL hash, so filters and selected IDs are not sent to the server as
 The skill needs the Engraphis MCP server running. Install, pin the database, and register it once:
 
 ```bash
-pip install "engraphis[mcp]"
+pip install "engraphis[all]"
 engraphis-init                                   # writes ~/.engraphis/config.env with an absolute DB path
 claude mcp add engraphis --env ENGRAPHIS_DB_PATH="<absolute path printed by engraphis-init>" -- engraphis-mcp
 # Cursor / Cline / Zed / Windsurf: add an MCP server with command `engraphis-mcp` (stdio)
