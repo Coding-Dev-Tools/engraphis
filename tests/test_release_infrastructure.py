@@ -694,7 +694,7 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
         "@hono/node-server": "^2.1.8",
         "body-parser": "^2.4.0",
         "fast-uri": "^3.1.9",
-        "hono": "^4.13.18",
+        "hono": "^4.13.26",
         "minimatch": "^11.0.10",
         "proxy-addr": "2.0.8",
         "undici": "^8.12.3",
