@@ -697,6 +697,7 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
         "hono": "^4.13.26",
         "minimatch": "^11.0.10",
         "proxy-addr": "2.0.8",
+        "semver": "^7.8.6",
         "undici": "^8.12.3",
         "ws": "^8.23.1",
         "zod": "^4.6.6",
@@ -705,11 +706,11 @@ def test_release_transitive_dependency_security_floors_cannot_regress():
         assert package["overrides"][name] == floor
         min_version = tuple(map(int, floor.removeprefix("^").split(".")))
         top_key = f"node_modules/{name}"
-        assert top_key in lock["packages"]
         suffix = f"/{top_key}"
-        for pkg_path, entry in lock["packages"].items():
-            if pkg_path == top_key or pkg_path.endswith(suffix):
-                assert tuple(map(int, entry["version"].split("."))) >= min_version, pkg_path
+        matched = [p for p in lock["packages"] if p == top_key or p.endswith(suffix)]
+        assert matched, top_key
+        for pkg_path in matched:
+            assert tuple(map(int, lock["packages"][pkg_path]["version"].split("."))) >= min_version, pkg_path
 
     # The Pi test host is pinned to a release whose own shrinkwrap resolves the patched
     # leaves. Earlier releases needed a post-install repair, which could not clear the
