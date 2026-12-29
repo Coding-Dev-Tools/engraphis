@@ -64,9 +64,25 @@
           <span>Activity</span><small>history, sources and receipts</small>
         </button>
         <button class="nav-item" type="button" data-view="manage">
-          <span>Settings</span><small>workspaces, services and preferences</small>
+          <span>Settings</span>
+          <small>workspaces, services and preferences</small>
         </button>
       </nav>
+
+      <div class="sidebar-sync-card" id="sidebar-sync-card" role="region" aria-label="Cloud Sync status">
+        <div class="sidebar-sync-row">
+          <div class="sidebar-sync-title-group">
+            <span class="sync-status-dot" id="sidebar-sync-dot" aria-hidden="true"></span>
+            <span class="sidebar-sync-title">Cloud Sync</span>
+          </div>
+          <span class="sidebar-sync-badge" id="sidebar-sync-badge">Checking…</span>
+        </div>
+        <p class="sidebar-sync-meta" id="sidebar-sync-meta">Checking availability</p>
+        <div class="sidebar-sync-actions">
+          <button id="sidebar-sync-btn" class="sidebar-sync-btn" type="button" title="Sync eligible workspaces now" disabled>Sync workspace</button>
+          <button id="sidebar-sync-view-btn" class="sidebar-sync-btn secondary" type="button" title="Manage sync settings">Manage Cloud Sync</button>
+        </div>
+      </div>
 
       <details id="sidebar-options" class="sidebar-options" open>
         <summary>Display and account</summary>
@@ -839,7 +855,7 @@
 
           <div class="tab-list manage-tabs" role="tablist" aria-label="Settings views">
             <button id="manage-workspaces-tab" class="tab active" type="button" role="tab" data-manage-tab="workspaces" aria-selected="true" aria-controls="manage-workspaces-panel">Workspaces</button>
-            <button id="manage-sync-tab" class="tab" type="button" role="tab" data-manage-tab="sync" aria-selected="false" aria-controls="manage-sync-panel">Cloud Sync</button>
+            <button id="manage-sync-tab" class="tab" type="button" role="tab" data-manage-tab="sync" aria-selected="false" aria-controls="manage-sync-panel">Cloud Sync <span id="sync-tab-badge" class="sync-tab-badge in-sync" aria-hidden="true">In sync</span></button>
             <button id="manage-consolidate-tab" class="tab" type="button" role="tab" data-manage-tab="consolidate" aria-selected="false" aria-controls="manage-consolidate-panel">Consolidate</button>
             <button id="manage-analytics-tab" class="tab" type="button" role="tab" data-manage-tab="analytics" aria-selected="false" aria-controls="manage-analytics-panel">Analytics</button>
             <button id="manage-automation-tab" class="tab" type="button" role="tab" data-manage-tab="automation" aria-selected="false" aria-controls="manage-automation-panel">Automation</button>
