@@ -10,7 +10,7 @@ explicit linking/event logging.
 
 Run it (stdio transport, the default for local MCP clients)::
 
-    pip install "engraphis[mcp]"
+    pip install "engraphis[all]"
     engraphis-mcp                      # or:  python -m engraphis.mcp_server
 
 Register with Claude Code::
@@ -61,7 +61,7 @@ try:
 except ImportError:  # pragma: no cover - exercised only without the optional dep
     raise SystemExit(
         "The 'mcp' package is required to run the Engraphis MCP server.\n"
-        "Install it with:  pip install \"engraphis[mcp]\"   (or: pip install mcp)"
+        "Install it with:  pip install \"engraphis[all]\"   (or: pip install mcp)"
     )
 
 from engraphis.backends.model_source import validate_model_source

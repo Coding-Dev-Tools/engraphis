@@ -5,7 +5,7 @@ Connect Cursor to Engraphis for scoped, bi-temporal repository memory with prove
 ## 1. Install and initialize
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 ```

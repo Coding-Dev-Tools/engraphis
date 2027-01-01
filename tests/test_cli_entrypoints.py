@@ -37,7 +37,7 @@ def test_mcp_runtime_message_requires_newer_python(monkeypatch):
 def test_mcp_runtime_message_checks_optional_dependency(monkeypatch):
     monkeypatch.setattr(mcp_cli.sys, "version_info", (3, 12, 0))
     monkeypatch.setattr(mcp_cli.importlib.util, "find_spec", lambda _name: None)
-    assert 'pip install "engraphis[mcp]"' in mcp_cli._dependency_error()
+    assert 'pip install "engraphis[all]"' in mcp_cli._dependency_error()
 
 
 def test_help_paths_exit_zero_without_starting_servers():
@@ -93,7 +93,7 @@ def test_dashboard_missing_server_extra_does_not_print_db_path(monkeypatch, caps
     assert exc.value.code == 1
     output = capsys.readouterr()
     assert sensitive not in output.out + output.err
-    assert 'pip install "engraphis[server]"' in output.err
+    assert 'pip install "engraphis[all]"' in output.err
 
 
 def test_approval_cli_uses_configured_memory_service_factory(monkeypatch):

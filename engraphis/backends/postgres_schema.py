@@ -139,7 +139,7 @@ def _connect(dsn: str):
         except ImportError as exc:
             raise PostgresIntrospectionError(
                 "PostgreSQL introspection needs psycopg: "
-                "pip install \"engraphis[postgres]\""
+                "pip install \"engraphis[all]\""
             ) from exc
 
 

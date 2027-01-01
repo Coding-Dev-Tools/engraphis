@@ -453,7 +453,7 @@ def test_release_version_surfaces_are_synchronized():
     pkg = server_manifest["packages"][0]
     assert pkg["version"] == version
     assert any(
-        arg.get("name") == "--with" and arg.get("value") == f"engraphis[mcp]=={version}"
+        arg.get("name") == "--with" and arg.get("value") == f"engraphis[all]=={version}"
         for arg in pkg.get("runtimeArguments", [])
     )
     assert any(

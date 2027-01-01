@@ -99,13 +99,21 @@ def test_readme_and_env_example_link_to_the_provider_guides():
     readme = _read("README.md")
     provider_guide = _read("docs/LLM_PROVIDERS.md")
     assert (
-        "[Agent and LLM provider setup](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/"
+        "[Agent and LLM provider setup](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/"
         "docs/LLM_PROVIDERS.md)" in readme
     )
     assert (
         "[agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/"
         "docs/AGENT_CONNECT.md)" in readme
     )
+    assert (
+        "[agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/"
+        "docs/AGENT_CONNECT.md)" in readme
+    )
+    assert "Historical reference only (older release; do not use its installation instructions" in readme
+    assert readme.index("[agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/") < readme.index("Historical reference only")
+    assert 'pip install "engraphis[all]"' in _read("docs/AGENT_CONNECT.md")
+    assert 'pip install "engraphis[all]"' in provider_guide
     assert "Ollama" in provider_guide
     assert "Command Code Provider" in provider_guide
     assert "codex mcp add engraphis -- engraphis-mcp" in provider_guide

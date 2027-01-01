@@ -53,7 +53,7 @@ function engraphisEnvironment(environment: Environment): Record<string, string> 
  * Return the local server configuration for the native Pi extension.
  *
  * `engraphis-mcp` is the public console entry point installed by
- * `pip install "engraphis[mcp]"`. Callers can override it for pipx, a virtual
+ * `pip install "engraphis[all]"`. Callers can override it for pipx, a virtual
  * environment, or development checkout through ENGRAPHIS_MCP_COMMAND. The server
  * receives the explicitly allowlisted Engraphis settings, so all clients can share one store.
  */

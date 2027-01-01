@@ -558,7 +558,7 @@ def render_terminal(report: dict[str, Any]) -> str:
             f"  {report['diagnostic_prompt']}",
             "",
             "Next steps:",
-            '  1. Install MCP server: python -m pip install "engraphis[mcp]"',
+            '  1. Install MCP server: python -m pip install "engraphis[all]"',
             "  2. Initialize config:  engraphis-init",
             "  3. Pre-cache weights:  engraphis-init --prefetch",
             "  4. Full 4-step guide:  " + str(report["test_url"]),

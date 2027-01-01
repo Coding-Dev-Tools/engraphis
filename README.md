@@ -22,22 +22,22 @@ Open a fresh coding-agent session in a repo you know and ask why one architectur
 
 ## Install and connect an agent in four commands
 
-The MCP server and `[all]` extras need Python 3.10 or newer. The NumPy-only core and `engraphis-audit` still support Python 3.9+.
+The default installation is the full local product, `pip install "engraphis[all]"` (Python 3.10 or newer). The NumPy-only core and `engraphis-audit` still support Python 3.9+.
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 claude mcp add engraphis -- engraphis-mcp
 ```
 
-Want a quick zero-config proof first? Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
+Want an optional standalone audit without installing the full product? Run the offline audit in an isolated in-memory SQLite database (after `uvx` fetches the package, the audit itself makes zero network calls):
 
 ```bash
 uvx --from engraphis engraphis-audit --repo .
 ```
 
-Or install persistently with `uv tool install "engraphis[mcp]"` or `pipx install "engraphis[mcp]"`.
+Or install persistently with `uv tool install "engraphis[all]"` or `pipx install "engraphis[all]"`.
 
 `engraphis-init` writes a local config, generates an API token, and prints ready-to-paste setup for Claude Code, Codex, Cursor, Cline, Zed, and Windsurf. Run `engraphis-init --prefetch` once afterwards to pre-cache the local embedding model so MCP clients never time out on first boot. Use the exact command printed by `engraphis-init` for your machine, including the database path.
 
@@ -53,7 +53,9 @@ Optional passive memory: `engraphis hooks install --client claude` (or `cursor`,
 - [Zed recipe](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/recipes/zed.md)
 - [Windsurf recipe](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/recipes/windsurf.md)
 
-Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/AGENT_CONNECT.md) for shared loopback HTTP bridging (`engraphis-mcp-http`) and full setup.
+Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/docs/AGENT_CONNECT.md) for shared loopback HTTP bridging (`engraphis-mcp-http`) and full setup.
+
+Historical reference only (older release; do not use its installation instructions for the current product): [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/AGENT_CONNECT.md).
 
 </details>
 
@@ -61,11 +63,10 @@ Read the [agent setup guide](https://github.com/Coding-Dev-Tools/engraphis/blob/
 <summary>Prefer the full local dashboard or the graph view?</summary>
 
 ```bash
-python -m pip install "engraphis[all]"
 engraphis-dashboard
 ```
 
-The dashboard opens at [http://127.0.0.1:8700](http://127.0.0.1:8700). The `[all]` extra adds the embedding model, document import, and transcription dependencies. Most coding-agent users only need `[mcp]`. Local use needs no cloud account or API key.
+The dashboard opens at [http://127.0.0.1:8700](http://127.0.0.1:8700). The `[all]` extra adds the embedding model, document import, and transcription dependencies. This is the recommended full local installation for coding agents and dashboard users. For advanced dependency-minimal deployments only, the `[mcp]` extra is available separately. Local use needs no cloud account or API key.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/522def372c45a26d46bc7a05829964ae0240f3a9/docs/images/knowledge-graph.png" alt="Engraphis local knowledge graph showing relationships between remembered entities" width="100%">
@@ -119,7 +120,7 @@ Pro is $10/month or $100/year for one owner. Team is $20/seat/month or $200/seat
 The current registered artifact contains three deterministic offline fixture runs. It separates context size, retrieval quality, and grounded decision checks; these small fixtures do not establish general task performance.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/1e1ebca24ef25a67cb3b4a1128723a8a53ddf439/docs/images/context-efficiency.svg" alt="Three registered offline fixtures: structure-aware chunking reduced mean retrieved context from 740.3 to 214.3 tokens per question (71.1%, 18 questions); the serialized JSON-shape proxy fell from 24,590 to 11,138 tokens across 26 payload samples and 260 recalls. Candidate and packed retrieval quality (Recall@5, Hit@5, and answer-token recall) are shown separately (each 1.000). Grounded checks show 5/5 answerable queries grounded and 6/6 abstention queries rejected, including a 1/1 quarantined-evidence probe; 11/11 decisions were correct. MCP transport and provider billing were not measured. Artifact SHA-256 prefix bdb20d211d0d; see the benchmark guide for the full checksum." width="100%">
+  <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/docs/images/context-efficiency.svg" alt="Three registered offline fixtures: structure-aware chunking reduced mean retrieved context from 740.3 to 214.3 tokens per question (71.1%, 18 questions); the serialized JSON-shape proxy fell from 24,590 to 11,138 tokens across 26 payload samples and 260 recalls. Candidate and packed retrieval quality (Recall@5, Hit@5, and answer-token recall) are shown separately (each 1.000). Grounded checks show 5/5 answerable queries grounded and 6/6 abstention queries rejected, including a 1/1 quarantined-evidence probe; 11/11 decisions were correct. MCP transport and provider billing were not measured. Artifact SHA-256 prefix 279ef53f15e9; see the benchmark guide for the full checksum." width="100%">
   <br>
   <sup>Three offline fixtures separate context reduction, candidate and packed retrieval quality, and grounded behavior. The chart shows the artifact checksum prefix; see the benchmark guide for the full checksum and reproduction steps.</sup>
 </p>
@@ -130,7 +131,7 @@ The current registered artifact contains three deterministic offline fixture run
 | Recall payload proxy | JSON-shape proxy: 24,590 → 11,138 tokens (54.71% lower, 26 samples; 260 timed recalls) | Candidate and packed Recall@5, Hit@5, and answer-token recall are each 1.000 |
 | Grounded decisions | 5/5 answerable queries grounded; 6/6 abstention queries rejected, including 1/1 quarantined-evidence check | 11/11 decisions correct |
 
-The payload figure is a serialized JSON-shape estimate, not an MCP transport measurement or provider billing total. See the [Benchmark methodology](https://github.com/Coding-Dev-Tools/engraphis/blob/1e1ebca24ef25a67cb3b4a1128723a8a53ddf439/BENCHMARKS.md) for artifact identity, counting methods, reproduction commands, external-evaluation boundaries, and limitations.
+The payload figure is a serialized JSON-shape estimate, not an MCP transport measurement or provider billing total. See the [Benchmark methodology](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/BENCHMARKS.md) for artifact identity, counting methods, reproduction commands, external-evaluation boundaries, and limitations.
 
 ## Optional Jev assistance
 
@@ -148,12 +149,12 @@ See [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis
 
 - [Configuration reference](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/CONFIGURATION.md)
 - [MCP tool reference](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/MCP_TOOLS.md)
-- [Agent and LLM provider setup](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/LLM_PROVIDERS.md)
-- [Architecture and query planning](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/ARCHITECTURE_V3.md#query-planning)
+- [Agent and LLM provider setup](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/docs/LLM_PROVIDERS.md)
+- [Architecture and query planning](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/docs/ARCHITECTURE_V3.md#query-planning)
 - [Docker deployment](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/DOCKER.md)
 - [Document import](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/DOCUMENT_IMPORT.md)
 - [Cloud Sync](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/SYNC.md)
-- [Pi extension](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/integrations/pi/README.md)
+- [Pi extension](https://github.com/Coding-Dev-Tools/engraphis/blob/2922bc05125b2b2980c6a0cf2e1c3b0f1c32bbf1/integrations/pi/README.md)
 - [Spec Crawl and Spec Studio](https://github.com/Coding-Dev-Tools/engraphis/blob/99af3855bd6b685cbac4a4489b44b3c374129053/docs/SPEC_CRAWL.md)
 - [Memory write review](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/WRITE_REVIEW.md)
 - [Coding-agent file protection](https://github.com/Coding-Dev-Tools/engraphis/blob/99af3855bd6b685cbac4a4489b44b3c374129053/docs/FILE_PROTECTION.md)

@@ -5,7 +5,7 @@ Connect Zed's Agent Panel to Engraphis via `context_servers` (Apache-2.0 local S
 ## 1. Install and initialize
 
 ```bash
-python -m pip install "engraphis[mcp]"
+python -m pip install "engraphis[all]"
 engraphis-init
 engraphis-init --prefetch
 ```

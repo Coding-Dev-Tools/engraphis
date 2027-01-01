@@ -20,7 +20,7 @@ body:
       label: Steps to reproduce
       description: Minimal commands, MCP tool call payloads, or Python snippet to reproduce.
       placeholder: |
-        1. Install engraphis[mcp]
+        1. Install engraphis[all]
         2. Run engraphis-mcp
         3. Invoke ...
     validations:

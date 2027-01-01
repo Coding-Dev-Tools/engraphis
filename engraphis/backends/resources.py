@@ -238,7 +238,7 @@ def _pdf_text(data: bytes) -> tuple[str, dict, list[str]]:
         from pypdf import PdfReader
     except ImportError:
         raise ResourceExtractionError(
-            "PDF extraction needs pypdf: pip install \"engraphis[documents]\""
+            "PDF extraction needs pypdf: pip install \"engraphis[all]\""
         ) from None
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -296,7 +296,7 @@ def _image_text(data: bytes) -> tuple[str, dict]:
     except ImportError:
         raise ResourceExtractionError(
             "Image OCR needs Pillow + pytesseract and the local Tesseract binary: "
-            "pip install \"engraphis[documents]\""
+            "pip install \"engraphis[all]\""
         ) from None
     try:
         image = Image.open(io.BytesIO(data))
@@ -325,7 +325,7 @@ def _transcribe_path(path: str) -> tuple[str, dict]:
     except ImportError:
         raise ResourceExtractionError(
             "Audio/video transcription needs faster-whisper: "
-            "pip install \"engraphis[transcription]\""
+            "pip install \"engraphis[all]\""
         ) from None
     try:
         model = WhisperModel(

@@ -243,7 +243,7 @@ Codex subscription users connect the coding agent to Engraphis over MCP. This ke
 conversation and subscription inside Codex; Engraphis runs locally and receives no Codex API key.
 
 ```bash
-pip install "engraphis[mcp]"
+pip install "engraphis[all]"
 engraphis-init
 codex mcp add engraphis -- engraphis-mcp
 ```
@@ -263,7 +263,7 @@ optional external LLM for Engraphis. These paths are independent.
 Install the MCP surface and initialize a stable database path once:
 
 ```bash
-pip install "engraphis[mcp]"
+pip install "engraphis[all]"
 engraphis-init
 ```
 

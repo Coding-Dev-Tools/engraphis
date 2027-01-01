@@ -866,7 +866,7 @@ def main(argv=None) -> None:
             _pip_update(method, check_only=args.check)
         else:
             print("Could not determine how Engraphis was installed.", file=sys.stderr)
-            print("Try: pip install --upgrade engraphis[server]", file=sys.stderr)
+            print("Try: pip install --upgrade \"engraphis[all]\"", file=sys.stderr)
             print(" or: pipx upgrade engraphis", file=sys.stderr)
             sys.exit(1)
     except subprocess.CalledProcessError:
