@@ -94,7 +94,7 @@ print(hit["context"])
 
 - **Continuity:** Organize memories by workspace, repository, and session, with a last-session handoff.
 - **Useful recall:** Combine vector, lexical, graph, and code-aware retrieval, then pack results to a hard context budget.
-- **Grounded answers:** Preserve provenance and temporal history, and use citations and abstention controls to judge whether evidence supports an answer.
+- **Grounded answers:** Preserve provenance and temporal history. Engraphis is designed to cite support or abstain when it is insufficient; use citations and abstention controls to judge whether the evidence supports an answer.
 - **Temporal history:** Timeline can select known versions whose validity has ended before result limits. The dashboard uses `closed_only=true` on `GET /api/timeline` for “Only superseded versions.” Closed history prioritizes lexical matches (the literal query and up to 32 expanded terms, using the final ranker's Unicode lowercasing) before scoring at most 500 eligible candidates; semantic-only matches outside that window can be omitted. SQLite may scan and sort more rows than this candidate cap.
 - **Spec Studio:** Inspect prompt specifications and scoped memory clusters with deterministic coverage, ambiguity, and conflict checks; review suggestions before changing memory.
 - **Operator control:** Keep the core local and offline-capable, with explicit controls for hosted services and external LLM providers.
@@ -146,7 +146,7 @@ Use **Review with Jev** in the local dashboard for evidence-support and contradi
 
 Recall route selection is experimental and BYOK-only: `engraphis_recall_context` with `allow_remote=true`, or classic MCP with `planning="auto"` and `jev_assisted=true`. On 40 public synthetic tasks it changed no retrieval quality, so no retrieval-quality improvement is claimed.
 
-See the [current hosted plans and Jev details](docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev). The pinned [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev) are a historical snapshot, not current entitlements or allowances.
+See the [current hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev). The pinned [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev) are a historical snapshot, not current entitlements or allowances.
 
 ## Guides
 
@@ -162,7 +162,7 @@ See the [current hosted plans and Jev details](docs/HOSTED_PLANS.md#included-sys
 - [Memory write review](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/WRITE_REVIEW.md)
 - [Coding-agent file protection](https://github.com/Coding-Dev-Tools/engraphis/blob/99af3855bd6b685cbac4a4489b44b3c374129053/docs/FILE_PROTECTION.md)
 - [Security policy](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/SECURITY.md)
-- [Current hosted plans and licensing](docs/HOSTED_PLANS.md) ([Hosted plans and licensing](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md) is a historical snapshot, not current plan terms)
+- [Current hosted plans and licensing](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/HOSTED_PLANS.md) ([Hosted plans and licensing](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md) is a historical snapshot, not current plan terms)
 
 ## License
 
