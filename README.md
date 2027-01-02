@@ -8,7 +8,7 @@
 
 **Your coding agent can explain the code. Can it prove why?**
 
-Open a fresh coding-agent session in a repo you know and ask why one architectural decision was made. If it answers confidently with no citation, it is improvising, not remembering. Engraphis stores scoped project knowledge in local SQLite, keeps bi-temporal history instead of silently overwriting it, and returns bounded context with citations, or abstains when the evidence is weak. The local core is Apache-2.0 and works offline with zero cloud account or default telemetry.
+Open a fresh coding-agent session in a repo you know and ask why one architectural decision was made. If it answers confidently with no citation, the answer is not yet supported by a memory you can inspect. Engraphis stores scoped project knowledge in local SQLite, keeps bi-temporal history instead of silently overwriting it, and returns bounded context with provenance. It aims to abstain when evidence is weak; inspect the returned support rather than assuming every match is relevant. The Apache-2.0 local core works offline after installation and any required dependency or model downloads, without a cloud account or default telemetry.
 
 [Run the 10-Minute Agent Memory Test](https://engraphis.com/10-minute-test?utm_source=github&utm_medium=referral&utm_campaign=ten_minute_test) · [Watch the demo](https://www.youtube.com/watch?v=qw-rTnAA_Z4) · [Open the interactive demo](https://engraphis.com/demo) · [See how it compares](https://engraphis.com/product#comparison)
 
@@ -75,6 +75,10 @@ The dashboard opens at [http://127.0.0.1:8700](http://127.0.0.1:8700). The `[all
 
 </details>
 
+**Try the free local core first.** [Run the 10-Minute Agent Memory Test](https://engraphis.com/10-minute-test?utm_source=github&utm_medium=referral&utm_campaign=ten_minute_test) with one real repository and one known decision; check the returned scope and provenance.
+
+**Want help getting connected? [Agent & MCP Rapid Setup ($150)](https://engraphis.com/contact#agent-mcp-setup)** is an optional, one-time, text-only service, not required to use the free local core. Agreed scope can include Claude Code, Cursor, or Codex, up to three MCP connections, a one-page runbook, and seven days of asynchronous text-only follow-up. You keep and enter your own secrets. Scope, availability, timing, and payment are confirmed before work begins.
+
 ## Use the Python service directly
 
 ```python
@@ -90,33 +94,33 @@ print(hit["context"])
 
 - **Continuity:** Organize memories by workspace, repository, and session, with a last-session handoff.
 - **Useful recall:** Combine vector, lexical, graph, and code-aware retrieval, then pack results to a hard context budget.
-- **Grounded answers:** Preserve provenance and temporal history; cite support or abstain when it is insufficient.
+- **Grounded answers:** Preserve provenance and temporal history, and use citations and abstention controls to judge whether evidence supports an answer.
 - **Temporal history:** Timeline can select known versions whose validity has ended before result limits. The dashboard uses `closed_only=true` on `GET /api/timeline` for “Only superseded versions.” Closed history prioritizes lexical matches (the literal query and up to 32 expanded terms, using the final ranker's Unicode lowercasing) before scoring at most 500 eligible candidates; semantic-only matches outside that window can be omitted. SQLite may scan and sort more rows than this candidate cap.
 - **Spec Studio:** Inspect prompt specifications and scoped memory clusters with deterministic coverage, ambiguity, and conflict checks; review suggestions before changing memory.
 - **Operator control:** Keep the core local and offline-capable, with explicit controls for hosted services and external LLM providers.
-- **Included AI LLM & Jev on paid and trial plans:** Pro and Team automatically include up to 100 free managed AI LLM calls per person per day (for automatic structured fact and entity extraction, cited proactive briefings, grounded Q&A, and structured consolidation) plus up to 250 managed Jev decision calls per person per day, with no personal provider keys.
+- **Included AI LLM & Jev plan allowances:** The approved Pro and Team terms include up to 100 managed AI LLM calls and 250 managed Jev decision calls per eligible person per day, without a personal provider key. Actual activation and use depend on the account entitlement, deployed control service, and provider configuration; the local core does not establish live hosted availability.
 
 ## Why upgrade to Pro or Team
 
-The local core stays free and offline-capable. Pro and Team add automatic AI enhancements and hosted workflows the moment you start a free trial or subscribe:
+The local core stays free and offline-capable. Pro and Team offer optional AI enhancements and hosted workflows under the published plan terms. Hosted features require the appropriate entitlement and deployed service configuration; the following describes the intended capabilities, not a verification of their current live availability:
 
-- **Automatic AI memory intelligence (100 AI LLM + 250 Jev calls/day included):** Connect your Pro or Team account (paid or trial) and Engraphis automatically activates its included managed AI LLM (up to 100 calls per person per day) alongside managed Jev decisions (up to 250 calls per person per day) with zero API key setup. Together they improve your agentic memory system in four concrete ways:
+- **Managed AI memory intelligence (approved plan allowances: up to 100 AI LLM + 250 Jev calls/person/day):** Eligible paid and trial accounts can use included managed AI LLM and Jev decisions without personal provider keys when the relevant managed services are enabled. These are designed to support four workflows:
   1. **Capture distillation & knowledge graph relations:** Unstructured session notes and documents are distilled on ingest into clean atomic facts, typed entities, keywords, and knowledge-graph relations without manual tagging.
   2. **Cited proactive briefings & grounded Q&A:** Session handoffs, proactive context briefings, and grounded answers gain concise, citation-backed synthesis drawn strictly from your local memories.
   3. **Contradiction & retention intelligence:** Managed Jev runs fast typed checks to flag contradictory memories, verify evidence support, screen risky commands, and check completion claims while keeping local governance in charge.
   4. **Smart sleep-time consolidation:** Overlapping episodic notes are distilled into sharper, high-signal semantic digests and thoughts ready for your review.
-  If offline or at the daily allowance, Engraphis seamlessly falls back to deterministic local processing with zero lost memories and zero overage charges.
-- **See memory health:** Analytics surfaces growth, retention, and decay forecasts so you can review what is becoming stale before it affects recall.
-- **Keep memory maintained:** Schedule Auto Consolidation and Auto Dreaming. They produce proposals for you to review, and local governance still decides what changes.
-- **Sync across machines:** Opt into encrypted Cloud Sync for eligible workspaces with a key you hold. Sync and readable managed processing are separate choices.
-- **Give a team an operating picture:** Named seats, admin/member/viewer roles, scoped credentials, and a 30-day account activity log visible to owners and admins. Shared hosted Team memory and hosted MCP are not yet available.
-- **Add judgment with Jev (250 calls/day included):** Pro and Team automatically include up to 250 managed Jev calls per person per day: typed, advisory checks for risky commands, contradictory memories, evidence support, and completion claims. No personal TypeSafe key or overage charge. Jev helps an agent separate safe from risky actions, contradictory from reinforcing memories, supported from unsupported answers, and complete from unfinished work, while permissions and tests stay in charge.
+  The local core remains usable offline. The service terms pause included managed calls at the daily cap without overage charges; this is not a guarantee of lossless recovery or verified hosted runtime behavior.
+- **See memory health:** The plan describes Analytics for reviewing growth, retention, and decay forecasts.
+- **Keep memory maintained:** The plan describes Auto Consolidation and Auto Dreaming, which are intended to produce proposals for review under local governance.
+- **Sync across machines:** The plan describes opt-in encrypted Cloud Sync for eligible workspaces with a key you hold. Sync and readable managed processing are separate choices.
+- **Give a team an operating picture:** The Team terms describe named seats, admin/member/viewer roles, scoped credentials, and a 30-day account activity log visible to owners and admins. Shared hosted Team memory and hosted Team MCP are not yet available.
+- **Add judgment with Jev (up to 250 calls/person/day in approved terms):** Eligible Pro users and Team seats can use managed Jev when the deployed control service and provider key are configured. It provides advisory checks for risky commands, contradictory memories, evidence support, and completion claims; permissions and tests stay in charge. The included allowance does not require a personal TypeSafe key and has no overage charge.
 
-Pro is $10/month or $100/year for one owner. Team is $20/seat/month or $200/seat/year. Both start with an email-confirmed, no-card trial (7 active days for Pro, 14 active days for Team) with full access to the 100/day AI LLM and 250/day Jev allowances from day one. After copying a device connect token from your account portal, connect and verify both allowances in one command: `engraphis connect --token <CONNECT_TOKEN> --verify`. Or paste the token into **Connect with token** in the dashboard (Manage → Plans & billing); the dashboard redeems only a token you type, never one carried in a link. [Compare plans](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/HOSTED_PLANS.md) &middot; [Start a Pro trial](https://api.engraphis.com/account?plan=pro&interval=monthly&utm_source=engraphis&utm_medium=readme&utm_campaign=pro_conversion&utm_content=readme_upgrade#billing) &middot; [Start a Team trial](https://api.engraphis.com/account?plan=team&interval=monthly&seats=5&utm_source=engraphis&utm_medium=readme&utm_campaign=pro_conversion&utm_content=readme_team_upgrade#billing).
+Pro is $10/month or $100/year for one owner. Team is $20/seat/month or $200/seat/year. The approved trial terms are email-confirmed and no-card: 7 active days for Pro and 14 active days for Team with 5 trial seats. Actual hosted service activation and availability require the account entitlement and deployed configuration; these terms do not establish live runtime acceptance. After copying a device connect token from your account portal, connect and check the reported allowances in one command: `engraphis connect --token <CONNECT_TOKEN> --verify`. Or paste the token into **Connect with token** in the dashboard (Manage → Plans & billing); the dashboard redeems only a token you type, never one carried in a link. [Compare plans](https://github.com/Coding-Dev-Tools/engraphis/blob/main/docs/HOSTED_PLANS.md) &middot; [Start a Pro trial](https://api.engraphis.com/account?plan=pro&interval=monthly&utm_source=engraphis&utm_medium=readme&utm_campaign=pro_conversion&utm_content=readme_upgrade#billing) &middot; [Request written Founding Team Pilot scope](https://engraphis.com/team). The Founding Team Pilot is a separate engagement: the proposed five-seat, $1,000/year bundle requires accepted written scope and verified runtime before invoicing. Do not subscribe for shared recall before that confirmation.
 
 ## Benchmarks
 
-The current registered artifact contains three deterministic offline fixture runs. It separates context size, retrieval quality, and grounded decision checks; these small fixtures do not establish general task performance.
+The current registered artifact contains three deterministic offline fixture runs. It separates context size, retrieval quality, and grounded decision checks; these small fixtures do not establish general task performance. In a separate local v1.8.0 semantic-recall check with two fictional scoped memories, two relevant paraphrases returned the expected records, but one unrelated query returned a record with zero absolute support. Treat recall results as evidence to inspect, not a guarantee of relevance or an exhaustive search.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Coding-Dev-Tools/engraphis/1e1ebca24ef25a67cb3b4a1128723a8a53ddf439/docs/images/context-efficiency.svg" alt="Three registered offline fixtures: structure-aware chunking reduced mean retrieved context from 740.3 to 214.3 tokens per question (71.1%, 18 questions); the serialized JSON-shape proxy fell from 24,590 to 11,138 tokens across 26 payload samples and 260 recalls. Candidate and packed retrieval quality (Recall@5, Hit@5, and answer-token recall) are shown separately (each 1.000). Grounded checks show 5/5 answerable queries grounded and 6/6 abstention queries rejected, including a 1/1 quarantined-evidence probe; 11/11 decisions were correct. MCP transport and provider billing were not measured. Artifact SHA-256 prefix bdb20d211d0d; see the benchmark guide for the full checksum." width="100%">
@@ -134,15 +138,15 @@ The payload figure is a serialized JSON-shape estimate, not an MCP transport mea
 
 ## Optional Jev assistance
 
-**Jev is included free with every paid plan: Pro and Team.** Every legitimate Pro user and each eligible Team named seat, including paid viewers, with an active paid, trial, or test entitlement receives managed Jev at no additional customer charge and without a personal provider key. Local advisory decisions stay free for everyone; BYOK, a personal TypeSafe key, is optional for non-paid or direct use and its provider charges may apply. Managed Jev is available for paid plans; the hosted control service enables it with its provider key.
+**Jev is included in the approved Pro and Team terms.** Eligible Pro users and Team named seats, including paid viewers with an active paid, trial, or test entitlement, receive the included managed Jev allowance without additional customer charge or a personal provider key when the deployed control service and its provider key are configured. Local advisory decisions stay free for everyone; BYOK, a personal TypeSafe key, is optional for non-paid or direct use and its provider charges may apply. These terms are not a live runtime acceptance result.
 
-Each paid individual receives up to **250 Jev calls per person per day**, free, plus up to **100 AI LLM calls per person per day** via Engraphis Cloud's included managed AI LLM, active automatically on both paid subscriptions and free trials. Usage is per person, not pooled across a Team and not monthly. Each evaluated call counts once, including a batched request; calls beyond the daily maximum are not served. Admitted attempts that fail or are interrupted remain counted, and no overage is charged. The account portal and local dashboard report that member's remaining calls for the current day.
+The approved plan allowances are up to **250 Jev calls per person per day** plus up to **100 AI LLM calls per person per day** for eligible paid and trial account holders. Usage is per person, not pooled across a Team and not monthly. Each evaluated call counts once, including a batched request; admitted attempts that fail or are interrupted remain counted. The terms pause calls at the cap; no overage is charged. The account portal and local dashboard are intended to report the member's remaining calls; actual live availability and meter behavior require deployed-service verification.
 
 Use **Review with Jev** in the local dashboard for evidence-support and contradiction checks; the MCP decision tool covers command and completion reviews. Remote calls need per-call consent plus a `public` or `internal` classification, and Jev cannot write memories, change grounded-recall requirements, authorize commands, or certify completion.
 
 Recall route selection is experimental and BYOK-only: `engraphis_recall_context` with `allow_remote=true`, or classic MCP with `planning="auto"` and `jev_assisted=true`. On 40 public synthetic tasks it changed no retrieval quality, so no retrieval-quality improvement is claimed.
 
-See [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev).
+See the [current hosted plans and Jev details](docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev). The pinned [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md#included-system-1-decision-engine-jev) are a historical snapshot, not current entitlements or allowances.
 
 ## Guides
 
@@ -158,7 +162,7 @@ See [hosted plans and Jev details](https://github.com/Coding-Dev-Tools/engraphis
 - [Memory write review](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/WRITE_REVIEW.md)
 - [Coding-agent file protection](https://github.com/Coding-Dev-Tools/engraphis/blob/99af3855bd6b685cbac4a4489b44b3c374129053/docs/FILE_PROTECTION.md)
 - [Security policy](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/SECURITY.md)
-- [Hosted plans and licensing](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md)
+- [Current hosted plans and licensing](docs/HOSTED_PLANS.md) ([Hosted plans and licensing](https://github.com/Coding-Dev-Tools/engraphis/blob/522def372c45a26d46bc7a05829964ae0240f3a9/docs/HOSTED_PLANS.md) is a historical snapshot, not current plan terms)
 
 ## License
 
