@@ -650,20 +650,39 @@
     if (textEl) textEl.textContent = text;
     const banner = byId('notice-banner');
     if (!banner) return;
-    banner.textContent = text;
-    banner.hidden = !text;
     if (!text) {
+      banner.textContent = '';
+      banner.hidden = true;
       banner.removeAttribute('data-tone');
       return;
     }
-    banner.dataset.tone = /\b(could not|unavailable|failed|broken|error)\b/i.test(text) ? 'error' : 'info';
+    banner.replaceChildren();
+    const msg = node('span', 'notice-msg', text);
+    // No text node: `#notice-banner` is asserted with exact `toHaveText`, and the
+    // glyph is drawn by CSS. The accessible name comes from aria-label.
+    const dismiss = node('button', 'notice-dismiss');
+    dismiss.type = 'button';
+    dismiss.setAttribute('aria-label', 'Dismiss notice');
+    dismiss.addEventListener('click', () => {
+      if (noticeTimer !== null) {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
+      banner.hidden = true;
+      banner.replaceChildren();
+      if (textEl) textEl.textContent = '';
+    });
+    banner.append(msg, dismiss);
+    banner.hidden = false;
+    banner.dataset.tone = /\b(could not|unavailable|failed|broken|error|incomplete)\b/i.test(text) ? 'error'
+      : /\b(completed|in sync|restored|copied|success|saved)\b/i.test(text) ? 'success' : 'info';
+    const duration = /\b(completed|in sync|incomplete|failed|error)\b/i.test(text) ? 8000 : NOTICE_DURATION_MS;
     noticeTimer = setTimeout(() => {
       noticeTimer = null;
-      if (banner.textContent !== text) return;
-      banner.textContent = '';
       banner.hidden = true;
+      banner.replaceChildren();
       if (textEl) textEl.textContent = '';
-    }, NOTICE_DURATION_MS);
+    }, duration);
   }
 
   function updateReleaseUrl(value) {
@@ -1087,7 +1106,15 @@
 
   function startHealthChecks() {
     if (healthTimer !== null) return;
-    healthTimer = window.setInterval(() => { void checkHealth(); }, 30_000);
+    healthTimer = window.setInterval(() => {
+      // Poll only once the dashboard is booted, still connected, and not mid-sync.
+      // Polling before authentication or during a sync both wastes requests and lets a
+      // stale pre-sync answer overwrite the fresh one.
+      if (!state.booted || state.connectionLost) return;
+      void checkHealth();
+      if (state.syncStatus && state.syncStatus._syncing) return;
+      void refreshSyncStatus();
+    }, 30_000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.connectionLost) void checkHealth();
     });
@@ -6650,6 +6677,123 @@
     return `${complete ? 'Last sync complete' : 'Last sync incomplete'} · ${counts} · ${changes}${errors.length ? ` · ${errors.length} ${errors.length === 1 ? 'error' : 'errors'}` : ''}.`;
   }
 
+  function getSyncHealth(status) {
+    const s = status || state.syncStatus || {};
+    const connected = s.available === true;
+    const ready = connected && s.ready === true;
+    const last = s.last;
+    if (s._syncing) {
+      return {
+        state: 'syncing',
+        label: 'Syncing…',
+        detail: 'Synchronizing eligible workspaces…',
+        dotClass: 'syncing',
+      };
+    }
+    if (!connected) {
+      return {
+        state: 'disconnected',
+        label: 'Offline',
+        detail: 'Cloud session not connected',
+        dotClass: 'incomplete',
+      };
+    }
+    if (!ready) {
+      return {
+        state: 'needs-setup',
+        label: 'Needs setup',
+        detail: s.key_state === 'invalid' ? 'Invalid encryption key' : 'Missing encryption key',
+        dotClass: 'incomplete',
+      };
+    }
+    if (last) {
+      const errors = Array.isArray(last.errors) ? last.errors : [];
+      const attempted = number(last.attempted);
+      const succeeded = number(last.succeeded);
+      // A round that attempted nothing is not "in sync": reporting it as such tells a
+      // user with no shared workspaces that their data is being synchronized.
+      if (attempted === 0 && last.complete !== false && errors.length === 0) {
+        return {
+          state: 'idle',
+          label: 'Nothing shared',
+          detail: 'No shared workspace is eligible for Cloud Sync yet',
+          dotClass: 'idle',
+        };
+      }
+      const complete = last.complete !== false && errors.length === 0 && succeeded >= attempted;
+      if (complete) {
+        return {
+          state: 'in-sync',
+          label: 'In sync',
+          detail: `All ${succeeded}/${attempted} workspaces in sync`,
+          dotClass: 'in-sync',
+        };
+      }
+      return {
+        state: 'incomplete',
+        label: 'Incomplete',
+        detail: `${errors.length} ${errors.length === 1 ? 'error' : 'errors'} · ${succeeded}/${attempted} synced`,
+        dotClass: 'incomplete',
+      };
+    }
+    return {
+      state: 'ready',
+      label: 'Ready',
+      detail: 'Push & pull ready',
+      dotClass: 'in-sync',
+    };
+  }
+
+  function updateSyncIndicators(status) {
+    const health = getSyncHealth(status);
+    const sidebarBadge = byId('sidebar-sync-badge');
+    if (sidebarBadge) {
+      sidebarBadge.textContent = health.label;
+      sidebarBadge.className = `sidebar-sync-badge ${health.dotClass}`;
+    }
+    const sidebarDot = byId('sidebar-sync-dot');
+    if (sidebarDot) {
+      sidebarDot.className = `sync-status-dot ${health.dotClass}`;
+    }
+    const sidebarMeta = byId('sidebar-sync-meta');
+    if (sidebarMeta) {
+      sidebarMeta.textContent = health.detail;
+    }
+    const tabBadge = byId('sync-tab-badge');
+    if (tabBadge) {
+      tabBadge.textContent = health.label;
+      tabBadge.className = `sync-tab-badge ${health.dotClass}`;
+    }
+    const inlineStatus = byId('sync-now-inline-status');
+    if (inlineStatus) {
+      inlineStatus.textContent = health.state === 'in-sync' ? '✓ In sync' : health.label;
+      inlineStatus.className = `sync-inline-status ${health.dotClass}`;
+    }
+    const sidebarSyncBtn = byId('sidebar-sync-btn');
+    if (sidebarSyncBtn) {
+      const s = status || state.syncStatus || {};
+      const ready = s.available === true && s.ready === true;
+      sidebarSyncBtn.disabled = !ready || s._syncing === true;
+      // Distinct from the Manage panel's own "Sync now" so role-name locators stay
+      // unambiguous for assistive tech and Playwright strict mode.
+      sidebarSyncBtn.textContent = s._syncing ? 'Syncing…' : 'Sync workspace';
+    }
+  }
+
+  async function refreshSyncStatus() {
+    try {
+      const status = await api('/sync/status');
+      state.syncStatus = { ...(state.syncStatus || {}), ...(status || {}) };
+      updateSyncIndicators(state.syncStatus);
+      if (byId('sync-result') && state.manageTab === 'sync' && state.view === 'manage') {
+        renderSyncStatus(state.syncStatus);
+      }
+      return status;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function renderSyncStatus(status, message = '') {
     state.syncStatus = status || {};
     const connected = state.syncStatus.available === true;
@@ -6659,9 +6803,25 @@
     if (!target) return;
     target.replaceChildren();
     if (message) target.append(empty(message, 'form-error'));
+
+    const health = getSyncHealth(state.syncStatus);
+    const heroCard = node('div', `sync-hero-card ${health.dotClass}`);
+    const heroIcon = node('span', 'sync-hero-icon', health.state === 'in-sync' ? '✓' : (health.state === 'syncing' ? '↻' : '•'));
+    const heroHeadline = node('div', 'sync-hero-headline');
+    heroHeadline.append(
+      document.createTextNode(health.state === 'in-sync' ? 'In sync' : health.label),
+      node('span', `sync-tab-badge ${health.dotClass}`, health.label)
+    );
+    const heroSubline = node('p', 'sync-hero-subline', health.detail);
+    const heroBody = node('div', 'sync-hero-body');
+    heroBody.append(heroHeadline, heroSubline);
+    heroCard.append(heroIcon, heroBody);
+
     target.append(
+      heroCard,
       node('p', 'automation-policy-note', syncSummaryMessage(state.syncStatus.last)),
       definitionList([
+        ['Sync status', health.state === 'in-sync' ? 'In sync' : (ready ? 'Ready to sync' : 'Needs setup')],
         ['Connection', connected ? 'Connected' : 'Not connected'],
         ['Encryption key', hasKey ? 'Valid' : state.syncStatus.key_state === 'invalid'
           ? 'Invalid' : 'Not configured'],
@@ -6676,8 +6836,11 @@
     const actions = node('div', 'automation-policy-actions');
     const run = button('Sync now', 'primary-button', runCloudSync);
     run.id = 'sync-now';
-    run.disabled = !ready;
-    actions.append(run);
+    run.disabled = !ready || state.syncStatus._syncing === true;
+    const inlineStatus = node('span', `sync-inline-status ${health.dotClass}`,
+      health.state === 'in-sync' ? '✓ In sync' : health.label);
+    inlineStatus.id = 'sync-now-inline-status';
+    actions.append(run, inlineStatus);
     if (state.syncStatus.last && number(state.syncStatus.last.attempted) === 0) {
       actions.append(button('Review workspaces', 'secondary-button', () => switchManageTab('workspaces')));
     }
@@ -6715,6 +6878,7 @@
       actions.append(guide);
     }
     target.append(actions);
+    updateSyncIndicators(state.syncStatus);
   }
 
   async function copyCloudSyncKey(key) {
@@ -6781,7 +6945,9 @@
     try {
       const status = await api('/sync/status', { signal: request.signal });
       if (!isCurrentScopedRequest(request)) return;
+      state.syncStatus = status || {};
       renderSyncStatus(status);
+      updateSyncIndicators(status);
     } catch (error) {
       if (!isCurrentScopedRequest(request)) return;
       target.replaceChildren(empty(`Could not load Cloud Sync status: ${error.message}`, 'form-error'));
@@ -6790,6 +6956,8 @@
 
   async function runCloudSync() {
     const request = beginScopedRequest('sync-run');
+    state.syncStatus = { ...(state.syncStatus || {}), _syncing: true };
+    updateSyncIndicators(state.syncStatus);
     const buttonNode = byId('sync-now');
     if (buttonNode) {
       buttonNode.disabled = true;
@@ -6801,7 +6969,8 @@
       const summary = result && result.summary ? result.summary : {};
       const responseOk = Boolean(result) && result.ok !== false;
       const displayedSummary = responseOk ? summary : { ...summary, complete: false };
-      renderSyncStatus({ ...(state.syncStatus || {}), last: displayedSummary });
+      state.syncStatus = { ...(state.syncStatus || {}), _syncing: false, last: displayedSummary };
+      renderSyncStatus(state.syncStatus);
       const errors = Array.isArray(summary.errors) ? summary.errors : [];
       const complete = responseOk && (summary.complete === true
         || (summary.complete !== false && errors.length === 0
@@ -6809,11 +6978,12 @@
       showNotice(complete && number(summary.attempted) === 0
         ? 'No eligible shared workspaces were synced.'
         : complete
-          ? 'Cloud Sync completed for every eligible workspace.'
+          ? 'Cloud Sync completed: In sync across all eligible workspaces.'
           : 'Cloud Sync is incomplete. Review the status before retrying.');
     } catch (error) {
       if (!isCurrentScopedRequest(request)) return;
-      renderSyncStatus(state.syncStatus || {}, `Cloud Sync failed: ${error.message}`);
+      state.syncStatus = { ...(state.syncStatus || {}), _syncing: false };
+      renderSyncStatus(state.syncStatus, `Cloud Sync failed: ${error.message}`);
       /* A refused sync gets the same classified next step as the other hosted features. */
       const failure = hostedFailure('sync', error);
       const target = byId('sync-result');
@@ -6823,6 +6993,17 @@
         target.append(panel);
       }
       showNotice(`Cloud Sync failed: ${error.message}`);
+    } finally {
+      // `_syncing` must clear even when a scoped request is invalidated mid-flight.
+      // Leaving it set disabled the Sync button permanently until a page reload.
+      if (state.syncStatus && state.syncStatus._syncing) {
+        state.syncStatus = { ...state.syncStatus, _syncing: false };
+        updateSyncIndicators(state.syncStatus);
+      }
+      if (buttonNode) {
+        buttonNode.disabled = false;
+        buttonNode.textContent = 'Sync now';
+      }
     }
   }
 
@@ -7616,6 +7797,7 @@
       const urlView = new URL(location.href).searchParams.get('view');
       switchView(['today', 'ask', 'library', 'connections', 'relations', 'specstudio', 'provenance', 'manage'].includes(urlView) ? urlView : view, { pushHistory: false });
       await refreshBootstrap(entry.searchParams.get('workspace') || '');
+      void refreshSyncStatus();
       state.booted = true;
       state.bootFailure = '';
       clearConnectionProblem();
@@ -8211,6 +8393,29 @@
   byId('sidebar-theme-select').addEventListener('change', event => applyTheme(event.target.value));
   byId('connection-retry').addEventListener('click', () => { void retryConnection(); });
   byId('embedder-recheck').addEventListener('click', () => { void recheckEmbedder(); });
+  const sidebarSyncBtn = byId('sidebar-sync-btn');
+  if (sidebarSyncBtn) {
+    sidebarSyncBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      void runCloudSync();
+    });
+  }
+  const sidebarSyncViewBtn = byId('sidebar-sync-view-btn');
+  if (sidebarSyncViewBtn) {
+    sidebarSyncViewBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      switchView('manage');
+      switchManageTab('sync');
+    });
+  }
+  const sidebarSyncCard = byId('sidebar-sync-card');
+  if (sidebarSyncCard) {
+    sidebarSyncCard.addEventListener('click', event => {
+      if (event.target.closest('button')) return;
+      switchView('manage');
+      switchManageTab('sync');
+    });
+  }
 
   let lastLicenseCheck = 0;
   async function checkLicenseOnFocus() {

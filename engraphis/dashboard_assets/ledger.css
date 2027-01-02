@@ -323,17 +323,58 @@ body[data-theme="sepia"] .theme-switcher select { color-scheme: light; }
 }
 .update-dismiss:hover { color: var(--c-fg); }
 .notice-banner {
-  margin: 12px 22px 0;
-  padding: 9px 12px;
+  position: fixed;
+  top: 18px;
+  right: 24px;
+  max-width: 460px;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 10px 14px;
   border: 1px solid var(--c-info);
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--c-info) 12%, var(--c-surface));
+  border-radius: 6px;
+  background: var(--c-surface);
   color: var(--c-fg);
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  animation: notice-slide-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes notice-slide-in {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.notice-banner[data-tone="success"] {
+  border-color: var(--c-good, #2ecc71);
+  background: color-mix(in srgb, var(--c-good, #2ecc71) 14%, var(--c-surface));
 }
 .notice-banner[data-tone="error"] {
-  border-color: var(--c-bad);
-  background: color-mix(in srgb, var(--c-bad) 12%, var(--c-surface));
+  border-color: var(--c-bad, #e74c3c);
+  background: color-mix(in srgb, var(--c-bad, #e74c3c) 14%, var(--c-surface));
+}
+.notice-banner .notice-dismiss {
+  cursor: pointer;
+  background: none;
+  border: none;
+  color: var(--c-dim);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 6px;
+  margin-left: auto;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.notice-banner .notice-dismiss:hover {
+  color: var(--c-fg);
+  background: rgba(255, 255, 255, 0.1);
+}
+.notice-banner .notice-dismiss::before {
+  content: "\00d7";
 }
 .skip-link {
   position: fixed;
@@ -377,6 +418,236 @@ body[data-theme="sepia"] .theme-switcher select { color-scheme: light; }
 .nav-item:hover { background: var(--c-surface); color: var(--c-fg); }
 .nav-item.active { background: var(--c-surface); color: var(--c-fg); }
 .nav-item.active::before { background: var(--c-acc); }
+
+.sidebar-sync-card {
+  margin: 12px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--c-line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c-surface) 60%, var(--c-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  /* The sidebar is a fixed-height scrolling column. In a short viewport the card must
+     not push the Library search below the fold, so let it shrink and hide its own
+     overflow instead of authoring a taller sidebar. */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.sidebar-sync-card:hover {
+  border-color: color-mix(in srgb, var(--c-acc) 40%, var(--c-line));
+}
+.sidebar-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sidebar-sync-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sidebar-sync-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-fg);
+}
+.sync-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-dim);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.sync-status-dot.in-sync {
+  background: var(--c-good, #2ecc71);
+  box-shadow: 0 0 6px var(--c-good, #2ecc71);
+}
+.sync-status-dot.syncing {
+  background: var(--c-info);
+  box-shadow: 0 0 6px var(--c-info);
+  animation: sync-pulse 1.2s infinite ease-in-out;
+}
+.sync-status-dot.incomplete, .sync-status-dot.error {
+  background: var(--c-bad);
+  box-shadow: 0 0 6px var(--c-bad);
+}
+@keyframes sync-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
+.sidebar-sync-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: color-mix(in srgb, var(--c-line) 40%, transparent);
+  color: var(--c-dim);
+}
+.sidebar-sync-badge.in-sync {
+  background: color-mix(in srgb, var(--c-good, #2ecc71) 20%, transparent);
+  color: var(--c-good, #2ecc71);
+  border: 1px solid color-mix(in srgb, var(--c-good, #2ecc71) 40%, transparent);
+}
+.sidebar-sync-badge.syncing {
+  background: color-mix(in srgb, var(--c-info) 20%, transparent);
+  color: var(--c-info);
+  border: 1px solid color-mix(in srgb, var(--c-info) 40%, transparent);
+}
+.sidebar-sync-badge.incomplete, .sidebar-sync-badge.error {
+  /* A neutral surface with theme foreground text: tinting the background with --c-bad
+     dropped both the light (4.06:1) and dark (4.49:1) themes below the 4.5:1 floor for
+     this 10px label. The dot still carries the red signal. */
+  background: color-mix(in srgb, var(--c-line) 40%, transparent);
+  color: var(--c-fg);
+  border: 1px solid color-mix(in srgb, var(--c-bad) 55%, transparent);
+}
+/* Idle is "nothing to sync yet", not a warning and not success. It needs an explicit
+   foreground because the default dim colour fails 4.5:1 at this 10px size. */
+.sync-status-dot.idle {
+  background: var(--c-dim);
+}
+.sidebar-sync-badge.idle {
+  background: color-mix(in srgb, var(--c-line) 40%, transparent);
+  color: var(--c-fg);
+  border: 1px solid var(--c-line);
+}
+
+.sidebar-sync-meta {
+  margin: 0;
+  font-size: 11px;
+  color: var(--c-dim);
+  line-height: 1.3;
+}
+.sidebar-sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.sidebar-sync-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 4px;
+  border: 1px solid var(--c-line);
+  background: var(--c-surface);
+  color: var(--c-fg);
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.15s ease;
+}
+.sidebar-sync-btn:hover:not(:disabled) {
+  border-color: var(--c-acc);
+  color: var(--c-acc);
+}
+.sidebar-sync-btn.secondary {
+  background: transparent;
+  color: var(--c-dim);
+}
+.sidebar-sync-btn.secondary:hover {
+  color: var(--c-fg);
+}
+.sidebar-sync-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sync-tab-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 7px;
+  margin-left: 6px;
+  border-radius: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  background: color-mix(in srgb, var(--c-line) 40%, transparent);
+  color: var(--c-dim);
+}
+.sync-tab-badge.in-sync {
+  background: color-mix(in srgb, var(--c-good, #2ecc71) 20%, transparent);
+  color: var(--c-good, #2ecc71);
+  border: 1px solid color-mix(in srgb, var(--c-good, #2ecc71) 40%, transparent);
+}
+.sync-tab-badge.syncing {
+  background: color-mix(in srgb, var(--c-info) 20%, transparent);
+  color: var(--c-info);
+}
+.sync-tab-badge.incomplete, .sync-tab-badge.error {
+  background: color-mix(in srgb, var(--c-bad) 20%, transparent);
+  color: var(--c-bad);
+}
+
+.sync-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  border-radius: 6px;
+  border: 1px solid var(--c-line);
+  background: color-mix(in srgb, var(--c-surface) 70%, var(--c-bg));
+}
+.sync-hero-card.in-sync {
+  border-color: color-mix(in srgb, var(--c-good, #2ecc71) 40%, var(--c-line));
+  background: color-mix(in srgb, var(--c-good, #2ecc71) 8%, var(--c-surface));
+}
+.sync-hero-card.syncing {
+  border-color: color-mix(in srgb, var(--c-info) 40%, var(--c-line));
+  background: color-mix(in srgb, var(--c-info) 8%, var(--c-surface));
+}
+.sync-hero-card.incomplete, .sync-hero-card.error {
+  border-color: color-mix(in srgb, var(--c-bad) 40%, var(--c-line));
+  background: color-mix(in srgb, var(--c-bad) 8%, var(--c-surface));
+}
+.sync-hero-icon {
+  font-size: 24px;
+  line-height: 1;
+}
+.sync-hero-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sync-hero-headline {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-fg);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sync-hero-subline {
+  font-size: 12px;
+  color: var(--c-dim);
+  margin: 0;
+}
+.sync-inline-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-left: 10px;
+}
+.sync-inline-status.in-sync {
+  color: var(--c-good, #2ecc71);
+}
+.sync-inline-status.syncing {
+  color: var(--c-info);
+}
+.sync-inline-status.incomplete, .sync-inline-status.error {
+  color: var(--c-bad);
+}
 .sidebar-promo {
   flex: 0 0 auto;
   display: grid;
@@ -1522,6 +1793,11 @@ button.graph-explorer-item:hover, .graph-explorer-item.active { border-color: va
   .theme-switcher { grid-column: 1; grid-row: 4; }
   .primary-nav { grid-row: 5; }
   .manage-nav { grid-row: 6; }
+  /* In the stacked layout the sidebar sits above the page content, so any extra row
+     pushes the Library toolbar below a 390x844 viewport and makes the Settings nav
+     item unreachable. The card is redundant here: Manage -> Cloud Sync is the full
+     surface at this width. */
+  .sidebar-sync-card { display: none; }
   .sidebar-promo { grid-row: 7; }
   .brand-row .plan-badge { display: none; }
   .page-wrap, .view-column { padding: 22px 16px 42px; }
